@@ -1,0 +1,40 @@
+export const RENTAL_GROUPS = [
+  'Nekretnine | Stan na dan i vikendice',
+  'Nekretnine | Stanovi i kuće',
+  'Nekretnine | Poslovni prostor i hale',
+  'Nekretnine | Garaže i parking mesta',
+  'Automobili',
+  'Kombi i transportna vozila',
+  'Motocikli i skuteri',
+  'Bicikli i električni trotineti',
+  'SUP daske, kajaci i oprema za vodu',
+  'Plovni objekti i čamci',
+  'Alat i građevina',
+  'Građevinske mašine i skele',
+  'Konzole, igrice i VR oprema',
+  'Foto i video',
+  'Dronovi i stabilizatori',
+  'Ozvučenje i eventi',
+  'Muzički instrumenti',
+  'Kamp, planinarenje i sport',
+  'Zimska i ski oprema',
+  'Bašta i održavanje',
+  'Čišćenje i pranje pod pritiskom',
+  'Kancelarijska i IT oprema',
+  'Prikolice, kamperi i nosači',
+  'Proslave, šatori i stolovi',
+  'Dečja i bebi oprema',
+  'Medicinska i ortopedska oprema',
+  'Svečana garderoba i kostimi',
+  'Ostalo za iznajmljivanje',
+] as const;
+
+export type RentalGroup = (typeof RENTAL_GROUPS)[number];
+
+export const LEGACY_RENTAL_CATEGORY_MAP: Record<string, RentalGroup> = {
+  'Automobili i kombi vozila': 'Automobili',
+  'Kamp i sport': 'Kamp, planinarenje i sport',
+  'Konzole i VR oprema': 'Konzole, igrice i VR oprema',
+  'Plovni objekti i oprema za vodu': 'SUP daske, kajaci i oprema za vodu',
+  'Prikolice i nosači za auto': 'Prikolice, kamperi i nosači',
+};
