@@ -71,7 +71,7 @@ import json, sys
 src, dest = sys.argv[1], sys.argv[2]
 with open(src) as handle:
     pkg = json.load(handle)
-drop = {"@google/genai", "dotenv", "express", "@types/express", "tsx"}
+drop = {"@google/genai", "dotenv", "express", "@types/express", "tsx", "esbuild"}
 for section in ("dependencies", "devDependencies"):
     deps = pkg.get(section) or {}
     pkg[section] = {name: version for name, version in deps.items() if name not in drop}
