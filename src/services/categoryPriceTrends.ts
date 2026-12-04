@@ -48,6 +48,63 @@ export function getListingBasePrice(item: EquipmentItem): number {
   return item.rates?.day ?? item.pricePerDay;
 }
 
+export interface WeeklyPriceChange {
+  direction: 'up' | 'down';
+  deltaPct: number;
+  deltaRsd: number;
+  previousPrice: number;
+  currentPrice: number;
+}
+
+export function getWeeklyPriceChange(item: EquipmentItem): WeeklyPriceChange | null {
+  const raw = item.priceHistory ?? [];
+  if (raw.length < 2) return null;
+
+  const sorted = [...raw].sort((a, b) => a.date.localeCompare(b.date));
+  const currentPrice = getListingBasePrice(item);
+  const lastEntry = sorted[sorted.length - 1];
+
+  // If the live price was edited after the last recorded point, compare directly to that point
+  if (lastEntry && lastEntry.price !== currentPrice && lastEntry.price > 0) {
+    const deltaRsd = currentPrice - lastEntry.price;
+    const deltaPct = Math.round((deltaRsd / lastEntry.price) * 100);
+    if (deltaPct === 0) return null;
+    return {
+      direction: deltaRsd < 0 ? 'down' : 'up',
+      deltaPct,
+      deltaRsd,
+      previousPrice: lastEntry.price,
+      currentPrice,
+    };
+  }
+
+  // Otherwise compare the latest recorded price against the price from at least 7 days earlier
+  const latestMs = parseIsoToDate(lastEntry.date).getTime();
+  const weekCutoffMs = latestMs - 7 * 24 * 60 * 60 * 1000;
+
+  let referenceEntry = sorted[sorted.length - 2];
+  for (let i = sorted.length - 2; i >= 0; i -= 1) {
+    const candidateMs = parseIsoToDate(sorted[i].date).getTime();
+    if (candidateMs <= weekCutoffMs) {
+      referenceEntry = sorted[i];
+      break;
+    }
+  }
+
+  if (!referenceEntry || referenceEntry.price <= 0) return null;
+  const deltaRsd = currentPrice - referenceEntry.price;
+  const deltaPct = Math.round((deltaRsd / referenceEntry.price) * 100);
+  if (deltaPct === 0) return null;
+
+  return {
+    direction: deltaRsd < 0 ? 'down' : 'up',
+    deltaPct,
+    deltaRsd,
+    previousPrice: referenceEntry.price,
+    currentPrice,
+  };
+}
+
 function parseIsoToDate(isoDate: string): Date {
   const [year, month, day] = isoDate.slice(0, 10).split('-').map(Number);
   return new Date(year || 2026, Math.max(0, (month || 1) - 1), day || 1);

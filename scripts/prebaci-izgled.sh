@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Raspakuje najnoviji AI Studio ZIP u rentirajme-izgled i prebacuje sajt u rentirajme-web.
-# src/api.ts se ne prepisuje. Verzija je git commit, ne folder 1.0 / 1.1.
+# src/api.ts se ne prepisuje. ZIP ide u ulaz/obradjeno/<verzija>/.
+# Ne radi git add i ne pravi commit. Izmene ostaju unstaged za Git GUI.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -31,6 +32,20 @@ newest_zip() {
   printf '%s' "$newest"
 }
 
+next_version() {
+  local max=0 name path
+  shopt -s nullglob
+  for path in "$OBRADJENO"/*; do
+    [[ -d "$path" ]] || continue
+    name="$(basename "$path")"
+    if [[ "$name" =~ ^[0-9]+$ ]] && (( 10#$name > max )); then
+      max=$name
+    fi
+  done
+  shopt -u nullglob
+  printf '%s' "$((max + 1))"
+}
+
 ensure_design_gitignore() {
   local ignore="$IZGLED/.gitignore"
   touch "$ignore"
@@ -41,8 +56,9 @@ ensure_design_gitignore() {
 unpack_zip() {
   local zip="$1"
   local tmp src base
-  local held
-  held="$(mktemp -d)/$(basename "$zip")"
+  local held_dir held
+  held_dir="$(mktemp -d)"
+  held="$held_dir/$(basename "$zip")"
   mv "$zip" "$held"
   zip="$held"
   tmp="$(mktemp -d)"
@@ -61,8 +77,11 @@ unpack_zip() {
     "$src"/ "$IZGLED"/
   rm -rf "$tmp"
   base="$(basename "$zip")"
-  mv "$zip" "$OBRADJENO/$(date +%Y%m%d-%H%M%S)-$base"
-  echo "Raspakovan $base"
+  VERZIJA="$(next_version)"
+  mkdir -p "$OBRADJENO/$VERZIJA"
+  mv "$zip" "$OBRADJENO/$VERZIJA/$base"
+  rmdir "$held_dir"
+  echo "Raspakovan $base kao verzija $VERZIJA → ulaz/obradjeno/$VERZIJA/"
 }
 
 write_web_package() {
@@ -104,26 +123,12 @@ copy_site() {
   rm -f "$WEB/server.ts" "$WEB/metadata.json" "$WEB/bun.lock" "$WEB/.env.example"
 }
 
-commit_repo() {
-  local repo="$1" message="$2"
-  git -C "$repo" init -q
-  git -C "$repo" add -A
-  if git -C "$repo" diff --cached --quiet; then
-    echo "Nema izmene za commit u $(basename "$repo")"
-    return
-  fi
-  git -C "$repo" commit -q -m "$message"
-  echo "Commit u $(basename "$repo"): $message"
-}
-
+VERZIJA=""
 ZIP="$(newest_zip)"
-MESSAGE="Izgled iz AI Studija"
 if [[ -n "$ZIP" ]]; then
-  MESSAGE="Izgled iz $(basename "$ZIP")"
   unpack_zip "$ZIP"
 fi
 ensure_design_gitignore
 copy_site
-commit_repo "$IZGLED" "$MESSAGE"
-commit_repo "$WEB" "Sajt usklađen: $MESSAGE"
-echo "Gotovo. U rentirajme-web pokreni: npm install && npm run dev"
+echo "Gotovo. Izmene su unstaged u oba foldera. Staged i commit radiš u Git GUI."
+echo "U rentirajme-web pokreni: npm install && npm run dev"

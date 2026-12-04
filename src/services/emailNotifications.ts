@@ -1,4 +1,4 @@
-export type EmailNotificationKind = 'availability_reminder';
+export type EmailNotificationKind = 'availability_reminder' | 'price_alert';
 
 export interface EmailNotification {
   id: string;

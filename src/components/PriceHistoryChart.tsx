@@ -18,6 +18,8 @@ interface PriceHistoryChartProps {
   item: EquipmentItem;
   allItems?: EquipmentItem[];
   onSelectItemById?: (equipmentId: string) => void;
+  mode?: 'both' | 'history' | 'trends';
+  embedded?: boolean;
 }
 
 const SERBIAN_MONTHS_SHORT = [
@@ -122,6 +124,8 @@ export function PriceHistoryChart({
   item,
   allItems = [],
   onSelectItemById,
+  mode = 'both',
+  embedded = false,
 }: PriceHistoryChartProps) {
   const gradientId = useId().replace(/:/g, '');
   const section = item.section ?? 'iznajmljivanje';
@@ -226,12 +230,25 @@ export function PriceHistoryChart({
         ? `Viša cena · +${stats.deltaFromAvgPct}% iznad proseka`
         : 'Stabilna cena · U nivou proseka';
 
+  const showHistory = mode === 'both' || mode === 'history';
+  const showTrends = mode === 'both' || mode === 'trends';
+
+  const wrapperClassName = embedded
+    ? 'space-y-6'
+    : 'bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-5 space-y-6';
+
   return (
     <section
-      aria-label="Kretanje cene oglasa i trendovi u kategoriji"
-      className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-5 space-y-6"
+      aria-label={
+        mode === 'history'
+          ? 'Istorija promene cene oglasa'
+          : mode === 'trends'
+            ? 'Trendovi cena u kategoriji'
+            : 'Kretanje cene oglasa i trendovi u kategoriji'
+      }
+      className={wrapperClassName}
     >
-      {hasListingHistory && stats && (
+      {showHistory && hasListingHistory && stats && (
         <div className="space-y-4">
       {/* Compact header & price favorability verdict */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -346,20 +363,33 @@ export function PriceHistoryChart({
         </div>
       )}
 
+      {showHistory && !hasListingHistory && mode === 'history' && (
+        <div className="py-6 text-center space-y-1.5">
+          <p className="text-sm font-medium text-[#111827] dark:text-[#F9FAFB]">
+            Nema zabeleženih promena cene
+          </p>
+          <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+            Za ovaj oglas cena do sada nije menjana, pa grafikon istorije još nije dostupan.
+          </p>
+        </div>
+      )}
+
       {/* D3.js visualization of similar listings price trends in the same category */}
-      <div
-        className={
-          hasListingHistory
-            ? 'border-t border-[#E5E7EB] dark:border-[#263244] pt-5'
-            : ''
-        }
-      >
-        <CategoryPriceTrendsD3Chart
-          item={item}
-          allItems={allItems}
-          onSelectItemById={onSelectItemById}
-        />
-      </div>
+      {showTrends && (
+        <div
+          className={
+            showHistory && hasListingHistory
+              ? 'border-t border-[#E5E7EB] dark:border-[#263244] pt-5'
+              : ''
+          }
+        >
+          <CategoryPriceTrendsD3Chart
+            item={item}
+            allItems={allItems}
+            onSelectItemById={onSelectItemById}
+          />
+        </div>
+      )}
     </section>
   );
 }

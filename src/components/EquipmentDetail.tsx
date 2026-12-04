@@ -4,24 +4,34 @@ import {
   ArrowLeft,
   Award,
   BadgeCheck,
+  BarChart3,
+  Bell,
+  BellRing,
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   Eye,
+  Flag,
   Heart,
+  LineChart,
+  Mail,
   MapPin,
   MessageSquare,
   Phone,
   PhoneOff,
   Scale,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Star,
   ThumbsDown,
   ThumbsUp,
+  TrendingUp,
+  X,
 } from 'lucide-react';
 import { EquipmentItem, OwnerProfile, RentalUnit, Review } from '../types/rental';
 import {
@@ -52,6 +62,7 @@ import { ContactContext } from './ContactAdvertiserModal';
 import { OwnerAvatar } from './OwnerAvatar';
 import { PriceHistoryChart } from './PriceHistoryChart';
 import { ReviewRepliesSection, ReviewReplyDraft } from './ReviewRepliesSection';
+import { PriceAlertSubscription } from '../services/priceAlerts';
 
 interface EquipmentDetailProps {
   item: EquipmentItem;
@@ -73,6 +84,11 @@ interface EquipmentDetailProps {
   onViewOwnerReviews: (ownerId: string, sentiment?: 'all' | 'positive' | 'negative') => void;
   onSelectItemById?: (equipmentId: string) => void;
   onSaveReviewReply?: (reviewId: string, draft: ReviewReplyDraft) => void;
+  activePriceAlert?: PriceAlertSubscription | null;
+  onOpenPriceAlert?: (item: EquipmentItem) => void;
+  onShareFeedback?: (message: string) => void;
+  isReportedByMe?: boolean;
+  onOpenReportListing?: (item: EquipmentItem) => void;
 }
 
 const UNIT_LIMITS: Record<RentalUnit, { min: number; max: number; defaultQty: number }> = {
@@ -81,6 +97,13 @@ const UNIT_LIMITS: Record<RentalUnit, { min: number; max: number; defaultQty: nu
   month: { min: 1, max: 11, defaultQty: 1 },
   year: { min: 1, max: 3, defaultQty: 1 },
 };
+
+function formatRatingsCount(count: number): string {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  const word = mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? 'ocene' : 'ocena';
+  return `${count} ${word}`;
+}
 
 function computeEndLabel(
   startDateStr: string,
@@ -174,6 +197,11 @@ export function EquipmentDetail({
   onViewOwnerReviews,
   onSelectItemById,
   onSaveReviewReply,
+  activePriceAlert = null,
+  onOpenPriceAlert,
+  onShareFeedback,
+  isReportedByMe = false,
+  onOpenReportListing,
 }: EquipmentDetailProps) {
   const todayStr = '2026-11-24';
   const defaultPickupStr = '2026-11-25';
@@ -185,7 +213,14 @@ export function EquipmentDetail({
   );
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'positive' | 'negative'>('all');
-  const reviewsSectionRef = useRef<HTMLDivElement | null>(null);
+  const [shareState, setShareState] = useState<'idle' | 'copied' | 'shared'>('idle');
+  const [localShareToast, setLocalShareToast] = useState<string | null>(null);
+  const [priceMenuOpen, setPriceMenuOpen] = useState(false);
+  const [priceModalTab, setPriceModalTab] = useState<'history' | 'trends' | null>(null);
+  const [activeInfoModal, setActiveInfoModal] = useState<'owner' | 'reviews' | null>(null);
+  const shareResetTimerRef = useRef<number | null>(null);
+  const priceMenuRef = useRef<HTMLDivElement | null>(null);
+  const hasPriceHistory = (item.priceHistory?.length ?? 0) >= 2;
 
   const bookedPeriods = useMemo<BookedPeriod[]>(() => {
     return (INITIAL_BOOKED_PERIODS[item.id] ?? []).map((entry) => ({
@@ -217,9 +252,54 @@ export function EquipmentDetail({
   useEffect(() => {
     setActiveImageIndex(0);
     setReviewFilter('all');
+    setPriceMenuOpen(false);
+    setPriceModalTab(null);
+    setActiveInfoModal(null);
     const initialSpan = initialUnit === 'day' ? Math.max(2, item.minDays) : 0;
     setStartDate(findNextAvailableDate(defaultPickupStr, bookedDaysSet, initialSpan));
   }, [item.id, item.minDays, initialUnit, bookedDaysSet]);
+
+  useEffect(() => {
+    if (!priceMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (priceMenuRef.current && !priceMenuRef.current.contains(event.target as Node)) {
+        setPriceMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPriceMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [priceMenuOpen]);
+
+  useEffect(() => {
+    if (!priceModalTab) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPriceModalTab(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [priceModalTab]);
+
+  useEffect(() => {
+    if (!activeInfoModal) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setActiveInfoModal(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [activeInfoModal]);
 
   const rates = useMemo(() => getItemRates(item), [item]);
   const unitPrice = rates[rentalUnit];
@@ -268,16 +348,8 @@ export function EquipmentDetail({
     return ownerReviews.filter((r) => r.sentiment === reviewFilter);
   }, [ownerReviews, reviewFilter]);
 
-  const handleSelectReviewFilter = (
-    nextFilter: 'all' | 'positive' | 'negative',
-    shouldScroll = false
-  ) => {
-    setReviewFilter((prev) =>
-      shouldScroll && prev === nextFilter && nextFilter !== 'all' ? 'all' : nextFilter
-    );
-    if (shouldScroll) {
-      reviewsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+  const handleSelectReviewFilter = (nextFilter: 'all' | 'positive' | 'negative') => {
+    setReviewFilter(nextFilter);
   };
 
   const section = item.section ?? 'iznajmljivanje';
@@ -325,6 +397,99 @@ export function EquipmentDetail({
   const formattedSuccessRate = Number.isInteger(successRate)
     ? `${successRate}%`
     : `${successRate.toFixed(1)}%`;
+
+  useEffect(() => {
+    return () => {
+      if (shareResetTimerRef.current !== null) {
+        window.clearTimeout(shareResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const notifyShareResult = (mode: 'copied' | 'shared', message: string) => {
+    setShareState(mode);
+    if (onShareFeedback) {
+      onShareFeedback(message);
+    } else {
+      setLocalShareToast(message);
+    }
+    if (shareResetTimerRef.current !== null) {
+      window.clearTimeout(shareResetTimerRef.current);
+    }
+    shareResetTimerRef.current = window.setTimeout(() => {
+      setShareState('idle');
+      setLocalShareToast(null);
+    }, 2400);
+  };
+
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback below when Clipboard API is restricted (e.g. iframe policy)
+    }
+
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      textarea.style.pointerEvents = 'none';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleShareClick = async () => {
+    const shareUrl = (() => {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('oglas', item.id);
+        return url.toString();
+      } catch {
+        return window.location.href;
+      }
+    })();
+
+    const priceSummary = isRental
+      ? `${formatRsd(effectiveUnitPrice)} ${getUnitPhrase(rentalUnit)}`
+      : isSale
+        ? formatRsd(effectiveUnitPrice)
+        : `${formatRsd(effectiveUnitPrice)} (${item.servicePricingLabel || 'po dolasku'})`;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: item.title,
+          text: `${item.title} · ${item.city} · ${priceSummary}`,
+          url: shareUrl,
+        });
+        notifyShareResult('shared', 'Oglas je uspešno podeljen.');
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // If native Web Share is unavailable or blocked in embedded view, fall back to clipboard copy
+      }
+    }
+
+    const copied = await copyTextToClipboard(shareUrl);
+    if (copied) {
+      notifyShareResult('copied', 'Link do oglasa je kopiran u klipbord.');
+    } else {
+      notifyShareResult('copied', 'Link oglasa je spreman u adresnoj liniji pregledača.');
+    }
+  };
 
   const handleContactClick = () => {
     const priceLabel = isRental
@@ -398,6 +563,30 @@ export function EquipmentDetail({
 
           <button
             type="button"
+            onClick={handleShareClick}
+            aria-label="Podeli link do oglasa"
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA] ${
+              shareState !== 'idle'
+                ? 'bg-[#ECFDF5] dark:bg-[#064E3B]/40 border-[#A7F3D0] dark:border-[#047857] text-[#047857] dark:text-[#34D399]'
+                : 'bg-white dark:bg-[#111827] border-[#E5E7EB] dark:border-[#263244] text-[#374151] dark:text-[#D1D5DB] hover:border-[#CBD5E1] dark:hover:border-[#334155] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+            }`}
+          >
+            {shareState !== 'idle' ? (
+              <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {shareState === 'copied'
+                ? 'Link kopiran'
+                : shareState === 'shared'
+                  ? 'Podeljeno'
+                  : 'Podeli'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => onToggleFavorite(item.id)}
             aria-pressed={isFavorite}
             className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA] ${
@@ -417,6 +606,99 @@ export function EquipmentDetail({
               ({getItemFavoritesCount(item).toLocaleString('sr-RS')})
             </span>
           </button>
+
+          {/* Dropdown menu for additional price analytics options */}
+          <div ref={priceMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setPriceMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={priceMenuOpen}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA] ${
+                priceMenuOpen || priceModalTab !== null
+                  ? 'bg-[#EFF6FF] dark:bg-[#1D4ED8]/25 border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#93C5FD]'
+                  : 'bg-white dark:bg-[#111827] border-[#E5E7EB] dark:border-[#263244] text-[#374151] dark:text-[#D1D5DB] hover:border-[#CBD5E1] dark:hover:border-[#334155] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Dodatne opcije</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                  priceMenuOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {priceMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Dodatne opcije za analizu cene"
+                className="absolute right-0 mt-2 w-72 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] shadow-xl py-1.5 z-40"
+              >
+                <div className="px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#6B7280] dark:text-[#9CA3AF]">
+                  Analiza cena
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!hasPriceHistory}
+                  onClick={() => {
+                    setPriceMenuOpen(false);
+                    setPriceModalTab('history');
+                  }}
+                  className={`w-full px-3.5 py-2.5 text-left flex items-start gap-3 transition-colors ${
+                    hasPriceHistory
+                      ? 'text-[#111827] dark:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#1E293B]'
+                      : 'text-[#9CA3AF] dark:text-[#6B7280] cursor-not-allowed'
+                  }`}
+                >
+                  <LineChart
+                    className={`w-4 h-4 mt-0.5 shrink-0 ${
+                      hasPriceHistory
+                        ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+                        : 'text-[#9CA3AF] dark:text-[#6B7280]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium leading-tight">
+                      Istorija promene cene
+                    </span>
+                    <span className="block text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
+                      {hasPriceHistory
+                        ? 'Grafikon kretanja cene oglasa'
+                        : 'Nema zabeleženih promena cene'}
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPriceMenuOpen(false);
+                    setPriceModalTab('trends');
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left flex items-start gap-3 text-[#111827] dark:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#1E293B] transition-colors"
+                >
+                  <TrendingUp
+                    className="w-4 h-4 mt-0.5 shrink-0 text-[#1D4ED8] dark:text-[#60A5FA]"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium leading-tight">
+                      Trendovi cena u kategoriji
+                    </span>
+                    <span className="block text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5 truncate">
+                      Poređenje sa oglasima · {item.category}
+                    </span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -533,13 +815,6 @@ export function EquipmentDetail({
             </div>
           </section>
 
-          {/* Compact price history (Recharts) & category price trends (D3) */}
-          <PriceHistoryChart
-            item={item}
-            allItems={allItems}
-            onSelectItemById={onSelectItemById}
-          />
-
           {/* Visual Availability & Occupancy Calendar (for rentals & services) */}
           {!isSale && (
             <AvailabilityCalendar
@@ -553,385 +828,6 @@ export function EquipmentDetail({
               onSelectStartDate={(dateKey) => setStartDate(dateKey)}
             />
           )}
-
-          {/* Owner reputation & visual trust statistics */}
-          <section className="border-t border-[#E5E7EB] dark:border-[#263244] pt-8 space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5 min-w-0">
-                <OwnerAvatar name={owner.name} avatarUrl={owner.avatarUrl} size="md" className="mt-0.5" />
-                <div className="space-y-1.5 min-w-0">
-                  <h2 className="text-lg font-semibold text-[#111827] dark:text-[#F9FAFB]">
-                    Oglašivač: {owner.name}
-                  </h2>
-                {/* Explicit phone verification status & Svi oglasi directly below advertiser name */}
-                <div className="flex items-center flex-wrap gap-x-3 gap-y-1">
-                  {owner.verifiedPhone ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857] dark:text-[#34D399]">
-                      <Phone className="w-3.5 h-3.5" aria-hidden="true" />
-                      Verifikovan putem telefona
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B7280] dark:text-[#9CA3AF]">
-                      <PhoneOff className="w-3.5 h-3.5" aria-hidden="true" />
-                      Nije verifikovan putem telefona
-                    </span>
-                  )}
-                  <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569] text-xs">
-                    ·
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onViewOwnerListings(owner.id)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline focus-visible:outline-2 focus-visible:outline-[#1D4ED8] rounded whitespace-nowrap"
-                  >
-                    Svi oglasi ({ownerListingsCount})
-                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                  <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569] text-xs">
-                    ·
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onViewOwnerReviews(owner.id, 'all')}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline focus-visible:outline-2 focus-visible:outline-[#1D4ED8] rounded whitespace-nowrap"
-                  >
-                    Sve ocene ({owner.positiveRatings + owner.negativeRatings})
-                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-                <div className="flex items-center flex-wrap gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                  <span>{owner.city}</span>
-                  {owner.verifiedId && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#047857] dark:text-[#34D399] font-medium inline-flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        Verifikovan identitet
-                      </span>
-                    </>
-                  )}
-                </div>
-                </div>
-              </div>
-
-              {/* Interactive KP-style Positive / Negative scorecard — opens full advertiser reviews */}
-              <div className="flex items-center gap-1.5 bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onViewOwnerReviews(owner.id, 'positive')}
-                  title={`Pogledaj sve pozitivne ocene za ${owner.name}`}
-                  className="px-3 py-1.5 rounded-lg text-center hover:bg-[#ECFDF5] dark:hover:bg-[#064E3B]/45 transition-colors focus-visible:outline-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA]"
-                >
-                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Pozitivne</div>
-                  <div className="text-base font-bold font-mono tabular-nums text-[#047857] dark:text-[#34D399] flex items-center justify-center gap-1">
-                    <ThumbsUp className="w-3.5 h-3.5" aria-hidden="true" />
-                    {owner.positiveRatings}
-                  </div>
-                </button>
-                <div className="w-px h-8 bg-[#E5E7EB] dark:bg-[#263244]" aria-hidden="true" />
-                <button
-                  type="button"
-                  onClick={() => onViewOwnerReviews(owner.id, 'negative')}
-                  title={`Pogledaj sve negativne ocene za ${owner.name}`}
-                  className="px-3 py-1.5 rounded-lg text-center hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/35 transition-colors focus-visible:outline-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA]"
-                >
-                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Negativne</div>
-                  <div
-                    className={`text-base font-bold font-mono tabular-nums flex items-center justify-center gap-1 ${
-                      owner.negativeRatings > 0
-                        ? 'text-[#B91C1C] dark:text-[#F87171]'
-                        : 'text-[#4B5563] dark:text-[#9CA3AF]'
-                    }`}
-                  >
-                    <ThumbsDown className="w-3.5 h-3.5" aria-hidden="true" />
-                    {owner.negativeRatings}
-                  </div>
-                </button>
-                <div className="w-px h-8 bg-[#E5E7EB] dark:bg-[#263244]" aria-hidden="true" />
-                <button
-                  type="button"
-                  onClick={() => onViewOwnerReviews(owner.id, 'all')}
-                  title={`Pogledaj sve ocene za ${owner.name}`}
-                  className="px-3 py-1.5 rounded-lg text-center hover:bg-[#F3F4F6] dark:hover:bg-[#1E293B] transition-colors focus-visible:outline-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA]"
-                >
-                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Prosek</div>
-                  <div className="text-base font-bold font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB] flex items-center justify-center gap-1">
-                    <Star
-                      className="w-3.5 h-3.5 fill-[#111827] dark:fill-[#F9FAFB]"
-                      aria-hidden="true"
-                    />
-                    {owner.averageRating.toFixed(1)}
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* Visual Owner Trust Statistics Panel */}
-            <div className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl overflow-hidden">
-              <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E5E7EB] dark:divide-[#263244]">
-                {/* Successful rentals */}
-                <div className="p-4 sm:p-5 space-y-1">
-                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Uspešne saradnje</div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB]">
-                    {owner.completedRentals}
-                  </div>
-                  <div className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-                    ocenjenih dogovora
-                  </div>
-                </div>
-
-                {/* Success rate with visual progress bar */}
-                <div className="p-4 sm:p-5 space-y-1.5">
-                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                    Procenat uspešnosti
-                  </div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-[#047857] dark:text-[#34D399]">
-                    {formattedSuccessRate}
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-label="Procenat uspešnosti vlasnika"
-                    aria-valuenow={Math.round(successRate)}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    className="w-full h-1.5 bg-[#E5E7EB] dark:bg-[#1E293B] rounded-full overflow-hidden"
-                  >
-                    <div
-                      className="h-full bg-[#047857] dark:bg-[#34D399] rounded-full transition-all duration-300"
-                      style={{ width: `${Math.min(100, Math.max(0, successRate))}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Member since date */}
-                <div className="p-4 sm:p-5 space-y-1">
-                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Na platformi od</div>
-                  <div className="text-lg font-bold text-[#111827] dark:text-[#F9FAFB] leading-snug pt-0.5">
-                    {owner.memberSince}
-                  </div>
-                  <div className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-                    {owner.verifiedPhone ? 'Potvrđen broj i nalog' : 'Aktivan član'}
-                  </div>
-                </div>
-
-                {/* Response speed */}
-                <div className="p-4 sm:p-5 space-y-1">
-                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Brzina odgovora</div>
-                  <div className="text-lg font-bold font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB] leading-snug pt-0.5">
-                    {owner.responseTime}
-                  </div>
-                  <div className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-                    prosečno vreme potvrde
-                  </div>
-                </div>
-              </div>
-
-              {/* 3-criteria visual rating bars */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 px-4 sm:px-5 py-4 border-t border-[#E5E7EB] dark:border-[#263244] bg-[#F7F8FA] dark:bg-[#161F2E]">
-                {[
-                  { label: 'Tačnost opisa', score: avgAccuracy },
-                  { label: 'Komunikacija', score: avgCommunication },
-                  { label: 'Stanje opreme', score: avgCondition },
-                ].map((criterion) => (
-                  <div key={criterion.label} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-[#4B5563] dark:text-[#D1D5DB] font-medium">
-                        {criterion.label}
-                      </span>
-                      <span className="font-mono tabular-nums font-semibold text-[#111827] dark:text-[#F9FAFB]">
-                        {criterion.score.toFixed(1)} / 5.0
-                      </span>
-                    </div>
-                    <div
-                      role="progressbar"
-                      aria-label={criterion.label}
-                      aria-valuenow={Number(criterion.score.toFixed(1))}
-                      aria-valuemin={0}
-                      aria-valuemax={5}
-                      className="w-full h-1.5 bg-[#E5E7EB] dark:bg-[#1E293B] rounded-full overflow-hidden"
-                    >
-                      <div
-                        className="h-full bg-[#1D4ED8] dark:bg-[#3B82F6] rounded-full transition-all duration-300"
-                        style={{ width: `${Math.min(100, (criterion.score / 5) * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Verified reviews list with synchronized Pozitivne / Negativne filter */}
-            <div ref={reviewsSectionRef} className="space-y-4 scroll-mt-24">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#111827] dark:text-[#F9FAFB]">
-                    {reviewFilter === 'positive'
-                      ? `Pozitivne ocene za ${owner.name} (${filteredOwnerReviews.length})`
-                      : reviewFilter === 'negative'
-                        ? `Negativne ocene za ${owner.name} (${filteredOwnerReviews.length})`
-                        : `Verifikovane javne ocene za ${owner.name} (${ownerReviews.length})`}
-                  </h3>
-                  <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
-                    Kliknite na Pozitivne ili Negativne za filtriranje. Oglašivač i korisnik mogu
-                    objaviti javni odgovor na svaku recenziju radi zaštite ugleda.
-                  </p>
-                </div>
-
-                <div
-                  role="tablist"
-                  aria-label="Filter ocena vlasnika"
-                  className="inline-flex items-center p-1 bg-[#ECEFF3] dark:bg-[#1E293B] rounded-lg self-start sm:self-auto shrink-0"
-                >
-                  {(
-                    [
-                      { id: 'all', label: `Sve (${ownerReviews.length})` },
-                      { id: 'positive', label: `Pozitivne (${positiveOwnerReviewsCount})` },
-                      { id: 'negative', label: `Negativne (${negativeOwnerReviewsCount})` },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={reviewFilter === tab.id}
-                      onClick={() => handleSelectReviewFilter(tab.id)}
-                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        reviewFilter === tab.id
-                          ? 'bg-white dark:bg-[#111827] text-[#111827] dark:text-[#F9FAFB] shadow-xs'
-                          : 'text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {filteredOwnerReviews.length === 0 ? (
-                <div className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-6 text-center space-y-2">
-                  <p className="text-sm font-medium text-[#111827] dark:text-[#F9FAFB]">
-                    {reviewFilter === 'negative'
-                      ? `${owner.name} nema nijednu negativnu ocenu.`
-                      : reviewFilter === 'positive'
-                        ? `Još uvek nema tekstualnih pozitivnih komentara za korisnika ${owner.name}.`
-                        : 'Još uvek nema tekstualnih komentara za ovog vlasnika.'}
-                  </p>
-                  {reviewFilter !== 'all' && (
-                    <button
-                      type="button"
-                      onClick={() => setReviewFilter('all')}
-                      className="text-xs font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
-                    >
-                      Prikaži sve ocene ({ownerReviews.length})
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="divide-y divide-[#E5E7EB] dark:divide-[#263244] border-t border-[#E5E7EB] dark:border-[#263244]">
-                  {filteredOwnerReviews.map((review) => {
-                    const isVerifiedReviewer = review.authorVerified !== false;
-                    return (
-                      <article key={review.id} className="py-5 space-y-3">
-                        <div className="flex items-start justify-between gap-2 flex-wrap">
-                          <div className="space-y-1.5">
-                            <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-sm">
-                              <span className="text-[#6B7280] dark:text-[#9CA3AF]">Dobijeno od:</span>
-                              <span className="font-semibold text-[#111827] dark:text-[#F9FAFB]">
-                                {review.authorName}
-                              </span>
-                              <span aria-hidden="true" className="text-[#9CA3AF] dark:text-[#6B7280]">
-                                ·
-                              </span>
-                              <span className="text-xs text-[#4B5563] dark:text-[#9CA3AF]">
-                                {review.authorRole}
-                                {review.authorCity ? `, ${review.authorCity}` : ''}
-                              </span>
-                              <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569]">
-                                ·
-                              </span>
-                              {isVerifiedReviewer ? (
-                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#047857] dark:text-[#34D399]">
-                                  <BadgeCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                  Verifikovan profil
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309] dark:text-[#FBBF24]">
-                                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                  Neverifikovan profil
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center flex-wrap gap-2 text-xs">
-                              <span
-                                className={`font-semibold ${
-                                  review.sentiment === 'positive'
-                                    ? 'text-[#047857] dark:text-[#34D399]'
-                                    : 'text-[#B91C1C] dark:text-[#F87171]'
-                                }`}
-                              >
-                                {review.sentiment === 'positive'
-                                  ? 'Pozitivna ocena'
-                                  : 'Negativna ocena'}
-                              </span>
-                              <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569]">
-                                ·
-                              </span>
-                              <span className="font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB]">
-                                {review.overallRating}.0 / 5
-                              </span>
-                            </div>
-                          </div>
-                          <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                            {review.date}
-                          </span>
-                        </div>
-
-                        <div className="text-xs text-[#4B5563] dark:text-[#9CA3AF] bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-lg px-3 py-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          <span className="text-[#6B7280] dark:text-[#9CA3AF]">
-                            Za šta je dobijena ocena:
-                          </span>
-                          <span className="font-semibold text-[#111827] dark:text-[#F9FAFB]">
-                            {review.equipmentTitle}
-                          </span>
-                          <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569]">
-                            ·
-                          </span>
-                          <span className="font-mono text-[#6B7280] dark:text-[#9CA3AF]">
-                            #{review.orderId}
-                          </span>
-                        </div>
-
-                        <div className="bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-lg p-3.5 space-y-2">
-                          <div>
-                            <div className="text-[11px] font-semibold text-[#6B7280] dark:text-[#9CA3AF]">
-                              Obrazloženje ocene
-                            </div>
-                            <p className="text-sm font-semibold text-[#111827] dark:text-[#F9FAFB] mt-0.5">
-                              {review.justification ||
-                                'Verifikovana ocena na osnovu realizovanog najma.'}
-                            </p>
-                          </div>
-                          <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263244]">
-                            <div className="text-[11px] font-semibold text-[#6B7280] dark:text-[#9CA3AF]">
-                              Javni komentar
-                            </div>
-                            <p className="text-sm text-[#374151] dark:text-[#D1D5DB] mt-0.5 leading-relaxed">
-                              {review.comment}
-                            </p>
-                          </div>
-                        </div>
-
-                        <ReviewRepliesSection
-                          review={review}
-                          onSaveReply={onSaveReviewReply}
-                        />
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </section>
         </div>
 
         {/* Right column: Sticky Informative Pricing & Direct Contact Module */}
@@ -991,6 +887,50 @@ export function EquipmentDetail({
                       ? 'fiksna cena'
                       : item.servicePricingLabel || 'po dolasku'}
                 </span>
+              </div>
+
+              {/* Compact interactive advertiser name & ratings count line below price */}
+              <div className="pt-3 border-t border-[#F3F4F6] dark:border-[#1F2937] flex items-center flex-wrap gap-x-2.5 gap-y-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setActiveInfoModal('owner')}
+                  aria-label={`Otvori podatke oglašivača ${owner.name}`}
+                  className="inline-flex items-center gap-2 text-[#111827] dark:text-[#F9FAFB] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] font-semibold transition-colors min-w-0 max-w-[220px] group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA] rounded"
+                >
+                  <OwnerAvatar name={owner.name} avatarUrl={owner.avatarUrl} size="xs" />
+                  <span className="truncate group-hover:underline">{owner.name}</span>
+                  {owner.verifiedPhone && (
+                    <BadgeCheck
+                      className="w-3.5 h-3.5 text-[#047857] dark:text-[#34D399] shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+
+                <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569]">
+                  ·
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewFilter('all');
+                    setActiveInfoModal('reviews');
+                  }}
+                  aria-label={`Otvori ocene i recenzije (${formatRatingsCount(totalRatings)})`}
+                  className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[#374151] dark:text-[#D1D5DB] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA] rounded"
+                >
+                  <Star
+                    className="w-3.5 h-3.5 fill-[#111827] text-[#111827] dark:fill-[#F9FAFB] dark:text-[#F9FAFB] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                    {owner.averageRating.toFixed(1)}
+                  </span>
+                  <span className="font-sans font-semibold text-[#1D4ED8] dark:text-[#60A5FA] group-hover:underline">
+                    ({formatRatingsCount(totalRatings)})
+                  </span>
+                </button>
               </div>
             </div>
 
@@ -1269,71 +1209,6 @@ export function EquipmentDetail({
               </div>
             )}
 
-            {/* Advertiser identity, phone verification & Svi oglasi right above contact action */}
-            <div className="bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-lg p-3.5 flex items-start justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <div className="text-sm font-semibold text-[#111827] dark:text-[#F9FAFB] truncate">
-                  {owner.name}
-                </div>
-                {owner.verifiedPhone ? (
-                  <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] dark:text-[#34D399]">
-                    <Phone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    Verifikovan putem telefona
-                  </div>
-                ) : (
-                  <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B7280] dark:text-[#9CA3AF]">
-                    <PhoneOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    Nije verifikovan putem telefona
-                  </div>
-                )}
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => onViewOwnerListings(owner.id)}
-                    className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline focus-visible:outline-2 focus-visible:outline-[#1D4ED8] rounded whitespace-nowrap"
-                  >
-                    Svi oglasi ({ownerListingsCount})
-                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-              <div className="text-right text-xs shrink-0 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => onViewOwnerReviews(owner.id, 'all')}
-                  title={`Pogledaj sve ocene za ${owner.name}`}
-                  className="inline-flex flex-col items-end px-2 py-1 -mr-2 -mt-1 rounded-md hover:bg-white dark:hover:bg-[#111827] transition-colors focus-visible:outline-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA]"
-                >
-                  <span className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold text-[#111827] dark:text-[#F9FAFB]">
-                    <Star
-                      className="w-3.5 h-3.5 fill-[#111827] dark:fill-[#F9FAFB]"
-                      aria-hidden="true"
-                    />
-                    {owner.averageRating.toFixed(1)}
-                    <span className="text-[#047857] dark:text-[#34D399] font-semibold">
-                      +{owner.positiveRatings}
-                    </span>
-                    <span className="text-[#9CA3AF] dark:text-[#6B7280]">/</span>
-                    <span
-                      className={
-                        owner.negativeRatings > 0
-                          ? 'text-[#B91C1C] dark:text-[#F87171] font-semibold'
-                          : 'text-[#6B7280] dark:text-[#9CA3AF]'
-                      }
-                    >
-                      −{owner.negativeRatings}
-                    </span>
-                  </span>
-                  <span className="text-[11px] font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline">
-                    Sve ocene
-                  </span>
-                </button>
-                <div className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-                  Odgovara {owner.responseTime}
-                </div>
-              </div>
-            </div>
-
             {/* Primary CTA: Kontaktiraj oglašivača */}
             <button
               type="button"
@@ -1343,6 +1218,47 @@ export function EquipmentDetail({
               <MessageSquare className="w-4 h-4" aria-hidden="true" />
               Kontaktiraj oglašivača
             </button>
+
+            {/* Secondary action: Price Alert subscription */}
+            {onOpenPriceAlert && (() => {
+              const basePrice = isSale
+                ? (item.salePrice ?? item.pricePerDay)
+                : isService
+                  ? (item.serviceRate ?? item.pricePerDay)
+                  : rates.day;
+              const isAlertMet = Boolean(
+                activePriceAlert && basePrice <= activePriceAlert.targetPriceRsd
+              );
+              return (
+                <button
+                  type="button"
+                  onClick={() => onOpenPriceAlert(item)}
+                  className={`w-full py-2.5 px-4 text-xs font-semibold rounded-lg border transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] ${
+                    isAlertMet
+                      ? 'bg-[#ECFDF5] dark:bg-[#064E3B]/40 border-[#A7F3D0] dark:border-[#047857] text-[#047857] dark:text-[#34D399] hover:bg-[#D1FAE5] dark:hover:bg-[#064E3B]/60'
+                      : activePriceAlert
+                        ? 'bg-[#EFF6FF] dark:bg-[#1D4ED8]/20 border-[#BFDBFE] dark:border-[#1D4ED8]/50 text-[#1D4ED8] dark:text-[#93C5FD] hover:bg-[#DBEAFE] dark:hover:bg-[#1D4ED8]/30'
+                        : 'bg-white dark:bg-[#161F2E] border-[#E5E7EB] dark:border-[#263244] text-[#374151] dark:text-[#D1D5DB] hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+                  }`}
+                >
+                  {activePriceAlert ? (
+                    <>
+                      <BellRing className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {isAlertMet
+                          ? `Cena je ispod praga (≤ ${formatRsd(activePriceAlert.targetPriceRsd)}) · Izmeni`
+                          : `Price Alert aktivan (≤ ${formatRsd(activePriceAlert.targetPriceRsd)}) · Izmeni`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      Obavesti me ako padne cena
+                    </>
+                  )}
+                </button>
+              );
+            })()}
 
             {/* Direct-contact notice (no goods transactions via site) */}
             <div className="pt-4 border-t border-[#F3F4F6] dark:border-[#1F2937] flex items-start gap-3 text-xs text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed">
@@ -1365,9 +1281,589 @@ export function EquipmentDetail({
                 dogovarate direktno sa oglašivačem.
               </p>
             </div>
+            {/* Standalone Report Listing button (non-own listings only) */}
+            {!isOwnListing && onOpenReportListing && (
+              <div className="pt-4 border-t border-[#F3F4F6] dark:border-[#1F2937]">
+                {isReportedByMe ? (
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#047857] dark:text-[#34D399]">
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      Prijava za ovaj oglas je poslata moderaciji
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpenReportListing(item)}
+                    className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg border border-[#FECACA] dark:border-[#7F1D1D] bg-white dark:bg-[#111827] text-[#B91C1C] dark:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/20 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B91C1C] dark:focus-visible:outline-[#F87171]"
+                  >
+                    <Flag className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Prijavi oglas
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </aside>
       </div>
+
+      {priceModalTab !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0F17]/60 backdrop-blur-[2px]"
+          onClick={() => setPriceModalTab(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="price-analytics-modal-title"
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-2xl bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#E5E7EB] dark:border-[#263244]">
+              <div className="min-w-0">
+                <h2
+                  id="price-analytics-modal-title"
+                  className="text-base font-semibold text-[#111827] dark:text-[#F9FAFB]"
+                >
+                  {priceModalTab === 'history'
+                    ? 'Istorija promene cene'
+                    : 'Trendovi cena u kategoriji'}
+                </h2>
+                <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] truncate mt-0.5">
+                  {item.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPriceModalTab(null)}
+                aria-label="Zatvori analizu cene"
+                className="p-1.5 rounded-lg text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#1E293B] transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="px-5 pt-3 border-b border-[#E5E7EB] dark:border-[#263244] flex items-center gap-4">
+              <button
+                type="button"
+                disabled={!hasPriceHistory}
+                onClick={() => setPriceModalTab('history')}
+                className={`pb-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                  priceModalTab === 'history'
+                    ? 'border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#60A5FA]'
+                    : hasPriceHistory
+                      ? 'border-transparent text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
+                      : 'border-transparent text-[#9CA3AF] dark:text-[#4B5563] cursor-not-allowed'
+                }`}
+              >
+                Istorija promene cene
+              </button>
+              <button
+                type="button"
+                onClick={() => setPriceModalTab('trends')}
+                className={`pb-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                  priceModalTab === 'trends'
+                    ? 'border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#60A5FA]'
+                    : 'border-transparent text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
+                }`}
+              >
+                Trendovi cena u kategoriji
+              </button>
+            </div>
+
+            <div className="p-5 max-h-[78vh] overflow-y-auto">
+              <PriceHistoryChart
+                item={item}
+                allItems={allItems}
+                mode={priceModalTab}
+                embedded
+                onSelectItemById={(equipmentId) => {
+                  setPriceModalTab(null);
+                  onSelectItemById?.(equipmentId);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Podaci oglašivača (opens on clicking advertiser name) */}
+      {activeInfoModal === 'owner' && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0F17]/60 backdrop-blur-[2px] overflow-y-auto"
+          onClick={() => setActiveInfoModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="owner-details-modal-title"
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-2xl my-auto bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl shadow-2xl overflow-hidden"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#E5E7EB] dark:border-[#263244]">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <OwnerAvatar name={owner.name} avatarUrl={owner.avatarUrl} size="md" />
+                <div className="min-w-0">
+                  <h2
+                    id="owner-details-modal-title"
+                    className="text-base sm:text-lg font-bold text-[#111827] dark:text-[#F9FAFB] truncate"
+                  >
+                    {owner.name}
+                  </h2>
+                  <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
+                    {owner.city} · Na platformi od {owner.memberSince}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveInfoModal(null)}
+                aria-label="Zatvori podatke oglašivača"
+                className="p-1.5 rounded-lg text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#1E293B] transition-colors shrink-0"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="max-h-[75vh] overflow-y-auto divide-y divide-[#E5E7EB] dark:divide-[#263244]">
+              {/* Verification & contact info */}
+              <div className="px-6 py-4 space-y-3">
+                <div className="flex items-center flex-wrap gap-x-3 gap-y-1.5 text-xs">
+                  {owner.verifiedPhone ? (
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#047857] dark:text-[#34D399]">
+                      <Phone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      Verifikovan putem telefona
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                      <PhoneOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      Nije verifikovan putem telefona
+                    </span>
+                  )}
+                  {owner.verifiedId && (
+                    <>
+                      <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569]">
+                        ·
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#047857] dark:text-[#34D399]">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        Verifikovan identitet
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                {owner.bio && (
+                  <p className="text-sm text-[#374151] dark:text-[#D1D5DB] leading-relaxed">
+                    {owner.bio}
+                  </p>
+                )}
+
+                {(owner.phone || owner.email) && (
+                  <div className="flex items-center flex-wrap gap-x-4 gap-y-1.5 text-xs text-[#4B5563] dark:text-[#9CA3AF] pt-1">
+                    {owner.phone && (
+                      <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB]">
+                        <Phone className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#9CA3AF] shrink-0" aria-hidden="true" />
+                        {owner.phone}
+                      </span>
+                    )}
+                    {owner.email && (
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[#111827] dark:text-[#F9FAFB]">
+                        <Mail className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#9CA3AF] shrink-0" aria-hidden="true" />
+                        {owner.email}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 4-stat trust grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E5E7EB] dark:divide-[#263244]">
+                <div className="p-4 sm:p-5 space-y-1">
+                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Uspešne saradnje</div>
+                  <div className="text-xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB]">
+                    {owner.completedRentals}
+                  </div>
+                  <div className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                    ocenjenih dogovora
+                  </div>
+                </div>
+
+                <div className="p-4 sm:p-5 space-y-1.5">
+                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+                    Procenat uspešnosti
+                  </div>
+                  <div className="text-xl font-bold font-mono tabular-nums text-[#047857] dark:text-[#34D399]">
+                    {formattedSuccessRate}
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label="Procenat uspešnosti oglašivača"
+                    aria-valuenow={Math.round(successRate)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="w-full h-1.5 bg-[#E5E7EB] dark:bg-[#1E293B] rounded-full overflow-hidden"
+                  >
+                    <div
+                      className="h-full bg-[#047857] dark:bg-[#34D399] rounded-full transition-all duration-300"
+                      style={{ width: `${Math.min(100, Math.max(0, successRate))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="p-4 sm:p-5 space-y-1">
+                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Brzina odgovora</div>
+                  <div className="text-base font-bold font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB] pt-0.5">
+                    {owner.responseTime}
+                  </div>
+                  <div className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                    prosečno vreme odgovora
+                  </div>
+                </div>
+
+                <div className="p-4 sm:p-5 space-y-1">
+                  <div className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">Ocene</div>
+                  <div className="text-base font-bold font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB] flex items-center gap-1 pt-0.5">
+                    <Star
+                      className="w-3.5 h-3.5 fill-[#111827] dark:fill-[#F9FAFB] shrink-0"
+                      aria-hidden="true"
+                    />
+                    {owner.averageRating.toFixed(1)}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#9CA3AF]">
+                    +{owner.positiveRatings} / −{owner.negativeRatings}
+                  </div>
+                </div>
+              </div>
+
+              {/* 3-criteria rating breakdown */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 px-6 py-4 bg-[#F7F8FA] dark:bg-[#161F2E]">
+                {[
+                  { label: 'Tačnost opisa', score: avgAccuracy },
+                  { label: 'Komunikacija', score: avgCommunication },
+                  { label: 'Stanje opreme', score: avgCondition },
+                ].map((criterion) => (
+                  <div key={criterion.label} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#4B5563] dark:text-[#D1D5DB] font-medium">
+                        {criterion.label}
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                        {criterion.score.toFixed(1)} / 5.0
+                      </span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label={criterion.label}
+                      aria-valuenow={Number(criterion.score.toFixed(1))}
+                      aria-valuemin={0}
+                      aria-valuemax={5}
+                      className="w-full h-1.5 bg-[#E5E7EB] dark:bg-[#1E293B] rounded-full overflow-hidden"
+                    >
+                      <div
+                        className="h-full bg-[#1D4ED8] dark:bg-[#3B82F6] rounded-full transition-all duration-300"
+                        style={{ width: `${Math.min(100, (criterion.score / 5) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Footer actions */}
+            <div className="px-6 py-4 border-t border-[#E5E7EB] dark:border-[#263244] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveInfoModal(null);
+                    onViewOwnerListings(owner.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#374151] dark:text-[#D1D5DB] bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] hover:border-[#CBD5E1] dark:hover:border-[#334155] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Svi oglasi ({ownerListingsCount})
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewFilter('all');
+                    setActiveInfoModal('reviews');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#374151] dark:text-[#D1D5DB] bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] hover:border-[#CBD5E1] dark:hover:border-[#334155] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Star className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Ocene ({totalRatings})
+                </button>
+              </div>
+
+              {!isOwnListing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveInfoModal(null);
+                    handleContactClick();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  Kontaktiraj oglašivača
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Ocene i recenzije (opens on clicking ratings count) */}
+      {activeInfoModal === 'reviews' && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0F17]/60 backdrop-blur-[2px] overflow-y-auto"
+          onClick={() => setActiveInfoModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="owner-reviews-modal-title"
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-2xl my-auto bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl shadow-2xl overflow-hidden"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#E5E7EB] dark:border-[#263244]">
+              <div className="min-w-0">
+                <h2
+                  id="owner-reviews-modal-title"
+                  className="text-base sm:text-lg font-bold text-[#111827] dark:text-[#F9FAFB] truncate"
+                >
+                  Ocene i recenzije · {owner.name}
+                </h2>
+                <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-1 font-mono tabular-nums">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                    <Star
+                      className="w-3.5 h-3.5 fill-[#111827] dark:fill-[#F9FAFB]"
+                      aria-hidden="true"
+                    />
+                    {owner.averageRating.toFixed(1)} / 5.0
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#047857] dark:text-[#34D399] font-semibold">
+                    <ThumbsUp className="w-3.5 h-3.5" aria-hidden="true" />
+                    {owner.positiveRatings} pozitivnih
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={`inline-flex items-center gap-1 font-semibold ${
+                      owner.negativeRatings > 0
+                        ? 'text-[#B91C1C] dark:text-[#F87171]'
+                        : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                    }`}
+                  >
+                    <ThumbsDown className="w-3.5 h-3.5" aria-hidden="true" />
+                    {owner.negativeRatings} negativnih
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveInfoModal(null)}
+                aria-label="Zatvori ocene i recenzije"
+                className="p-1.5 rounded-lg text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#1E293B] transition-colors shrink-0"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* Filter tabs bar */}
+            <div className="px-6 py-3 border-b border-[#E5E7EB] dark:border-[#263244] bg-[#F7F8FA] dark:bg-[#161F2E] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div
+                role="tablist"
+                aria-label="Filter ocena oglašivača"
+                className="inline-flex items-center p-1 bg-[#ECEFF3] dark:bg-[#1E293B] rounded-lg self-start"
+              >
+                {(
+                  [
+                    { id: 'all', label: `Sve (${ownerReviews.length})` },
+                    { id: 'positive', label: `Pozitivne (${positiveOwnerReviewsCount})` },
+                    { id: 'negative', label: `Negativne (${negativeOwnerReviewsCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={reviewFilter === tab.id}
+                    onClick={() => handleSelectReviewFilter(tab.id)}
+                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums ${
+                      reviewFilter === tab.id
+                        ? 'bg-white dark:bg-[#111827] text-[#111827] dark:text-[#F9FAFB] shadow-xs'
+                        : 'text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                Oglašivač i korisnik mogu dodati javni odgovor na recenziju
+              </span>
+            </div>
+
+            {/* Reviews list */}
+            <div className="max-h-[60vh] overflow-y-auto px-6">
+              {filteredOwnerReviews.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <p className="text-sm font-medium text-[#111827] dark:text-[#F9FAFB]">
+                    {reviewFilter === 'negative'
+                      ? `${owner.name} nema nijednu negativnu ocenu.`
+                      : reviewFilter === 'positive'
+                        ? `Još uvek nema tekstualnih pozitivnih komentara za korisnika ${owner.name}.`
+                        : 'Još uvek nema tekstualnih komentara za ovog oglašivača.'}
+                  </p>
+                  {reviewFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setReviewFilter('all')}
+                      className="text-xs font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
+                    >
+                      Prikaži sve ocene ({ownerReviews.length})
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5E7EB] dark:divide-[#263244]">
+                  {filteredOwnerReviews.map((review) => {
+                    const isVerifiedReviewer = review.authorVerified !== false;
+                    return (
+                      <article key={review.id} className="py-5 space-y-3">
+                        <div className="flex items-start justify-between gap-2 flex-wrap">
+                          <div className="space-y-1">
+                            <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-sm">
+                              <span className="font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                                {review.authorName}
+                              </span>
+                              <span aria-hidden="true" className="text-[#9CA3AF] dark:text-[#6B7280]">
+                                ·
+                              </span>
+                              <span className="text-xs text-[#4B5563] dark:text-[#9CA3AF]">
+                                {review.authorRole}
+                                {review.authorCity ? `, ${review.authorCity}` : ''}
+                              </span>
+                              <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569]">
+                                ·
+                              </span>
+                              {isVerifiedReviewer ? (
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#047857] dark:text-[#34D399]">
+                                  <BadgeCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  Verifikovan profil
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309] dark:text-[#FBBF24]">
+                                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  Neverifikovan profil
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center flex-wrap gap-2 text-xs">
+                              <span
+                                className={`font-semibold ${
+                                  review.sentiment === 'positive'
+                                    ? 'text-[#047857] dark:text-[#34D399]'
+                                    : 'text-[#B91C1C] dark:text-[#F87171]'
+                                }`}
+                              >
+                                {review.sentiment === 'positive'
+                                  ? 'Pozitivna ocena'
+                                  : 'Negativna ocena'}
+                              </span>
+                              <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569]">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB]">
+                                {review.overallRating}.0 / 5
+                              </span>
+                            </div>
+                          </div>
+
+                          <span className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#9CA3AF]">
+                            {review.date}
+                          </span>
+                        </div>
+
+                        <div className="text-xs text-[#4B5563] dark:text-[#9CA3AF] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className="text-[#6B7280] dark:text-[#9CA3AF]">Oglas:</span>
+                          <span className="font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                            {review.equipmentTitle}
+                          </span>
+                          <span aria-hidden="true" className="text-[#D1D5DB] dark:text-[#475569]">
+                            ·
+                          </span>
+                          <span className="font-mono text-[#6B7280] dark:text-[#9CA3AF]">
+                            #{review.orderId}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <p className="text-sm font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                            {review.justification ||
+                              'Verifikovana ocena na osnovu realizovane saradnje.'}
+                          </p>
+                          <p className="text-sm text-[#374151] dark:text-[#D1D5DB] leading-relaxed">
+                            {review.comment}
+                          </p>
+                        </div>
+
+                        <ReviewRepliesSection
+                          review={review}
+                          onSaveReply={onSaveReviewReply}
+                        />
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-6 py-3.5 border-t border-[#E5E7EB] dark:border-[#263244] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setActiveInfoModal('owner')}
+                className="inline-flex items-center gap-1.5 font-semibold text-[#374151] dark:text-[#D1D5DB] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
+              >
+                Podaci oglašivača ({owner.name})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveInfoModal(null);
+                  onViewOwnerReviews(owner.id, reviewFilter);
+                }}
+                className="inline-flex items-center gap-1 font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline whitespace-nowrap"
+              >
+                Otvori punu stranicu ocena
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {localShareToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 max-w-sm bg-[#111827] dark:bg-[#1E293B] border border-transparent dark:border-[#334155] text-white px-4 py-3 rounded-lg shadow-lg flex items-center gap-2.5 text-sm"
+        >
+          <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" aria-hidden="true" />
+          <span>{localShareToast}</span>
+        </div>
+      )}
     </div>
   );
 }

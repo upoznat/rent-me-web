@@ -26,6 +26,13 @@ import {
 } from '../data/mockMarketplace';
 import { SALE_GROUPS } from '../data/saleGroups';
 import { RENTAL_GROUPS } from '../data/rentalGroups';
+import {
+  ALL_SERVICE_CATEGORIES,
+  SERVICE_CATEGORY_GROUPS,
+  ServiceGroupLabel,
+  getServiceParentGroup,
+  isServiceGroupLabel,
+} from '../data/serviceGroups';
 import { getTodayIsoDate } from '../services/availabilityReminders';
 import {
   AdvertiserSubscriptionState,
@@ -131,12 +138,7 @@ interface CreateListingModalProps {
 const SECTION_CATEGORIES: Record<MarketplaceSection, Exclude<EquipmentCategory, 'Sve'>[]> = {
   iznajmljivanje: [...RENTAL_GROUPS],
   kupovina_prodaja: [...SALE_GROUPS],
-  usluge: [
-    'Majstorske usluge',
-    'Foto i video produkcija',
-    'Transport i selidbe',
-    'Servis i održavanje',
-  ],
+  usluge: [...ALL_SERVICE_CATEGORIES],
 };
 
 function getDefaultCategoryImage(
@@ -179,14 +181,28 @@ function getDefaultCategoryImage(
     'Nekretnine | Prodaja': IMAGE_ASSETS.rentApartment,
     'Sport i razonoda': IMAGE_ASSETS.camping,
     'Dvorište i bašta': IMAGE_ASSETS.washer,
-    'Majstorske usluge': IMAGE_ASSETS.serviceElectrician,
-    'Foto i video produkcija': IMAGE_ASSETS.camera,
+    'Fotografske usluge': IMAGE_ASSETS.camera,
+    'Iznajmljivanje rasvete, razglasa i ozvučenja': IMAGE_ASSETS.audio,
+    'Muzičari | Kompozicije': IMAGE_ASSETS.audio,
     'Transport i selidbe': IMAGE_ASSETS.serviceMoving,
-    'Servis i održavanje': IMAGE_ASSETS.washer,
+    'Selidbe': IMAGE_ASSETS.serviceMoving,
+    'Prevoz robe': IMAGE_ASSETS.serviceMoving,
   };
   if (exactMap[category]) return exactMap[category];
+
+  if (section === 'usluge') {
+    const groupKey: ServiceGroupLabel | null = isServiceGroupLabel(category)
+      ? category
+      : getServiceParentGroup(category);
+    if (groupKey === 'Transport i selidbe') return IMAGE_ASSETS.serviceMoving;
+    if (groupKey === 'Proslava, organizacija, ketering') return IMAGE_ASSETS.camera;
+    if (groupKey === 'Čišćenje i održavanje') return IMAGE_ASSETS.washer;
+    if (groupKey === 'Auto servisi i usluge') return IMAGE_ASSETS.rentCar;
+    if (groupKey === 'Građevinske usluge') return IMAGE_ASSETS.drill;
+    return IMAGE_ASSETS.serviceElectrician;
+  }
+
   if (section === 'kupovina_prodaja') return IMAGE_ASSETS.saleTools;
-  if (section === 'usluge') return IMAGE_ASSETS.serviceElectrician;
   return IMAGE_ASSETS.heroRental;
 }
 
@@ -916,11 +932,22 @@ export function CreateListingModal({
                   }
                   className="w-full px-3 py-2 text-sm border border-[#D1D5DB] dark:border-[#334155] rounded-lg bg-white dark:bg-[#161F2E] text-[#111827] dark:text-[#F9FAFB] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
                 >
-                  {SECTION_CATEGORIES[section].map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
+                  {section === 'usluge'
+                    ? SERVICE_CATEGORY_GROUPS.map((group) => (
+                        <optgroup key={group.label} label={group.label}>
+                          <option value={group.label}>{group.label} (opšte)</option>
+                          {group.subcategories.map((sub) => (
+                            <option key={sub} value={sub}>
+                              {sub}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))
+                    : SECTION_CATEGORIES[section].map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
                 </select>
               </div>
 

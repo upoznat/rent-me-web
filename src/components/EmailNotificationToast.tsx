@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Clock,
   Mail,
+  TrendingDown,
   X,
 } from 'lucide-react';
 import { EmailNotification, EmailNotificationKind } from '../services/emailNotifications';
@@ -15,11 +16,18 @@ interface EmailNotificationToastProps {
   onActionClick?: (email: EmailNotification) => void;
 }
 
-function getStatusAccent(_status: EmailNotificationKind): {
+function getStatusAccent(status: EmailNotificationKind): {
   iconBg: string;
   iconColor: string;
   labelColor: string;
 } {
+  if (status === 'price_alert') {
+    return {
+      iconBg: 'bg-[#ECFDF5] dark:bg-[#064E3B]/45',
+      iconColor: 'text-[#047857] dark:text-[#34D399]',
+      labelColor: 'text-[#047857] dark:text-[#34D399]',
+    };
+  }
   return {
     iconBg: 'bg-[#FFFBEB] dark:bg-[#78350F]/45',
     iconColor: 'text-[#B45309] dark:text-[#FBBF24]',
@@ -27,7 +35,10 @@ function getStatusAccent(_status: EmailNotificationKind): {
   };
 }
 
-function StatusIcon({ className }: { status: EmailNotificationKind; className: string }) {
+function StatusIcon({ status, className }: { status: EmailNotificationKind; className: string }) {
+  if (status === 'price_alert') {
+    return <TrendingDown className={className} aria-hidden="true" />;
+  }
   return <Clock className={className} aria-hidden="true" />;
 }
 
@@ -117,7 +128,7 @@ export function EmailNotificationToast({
                         }}
                         className="font-semibold text-[#047857] dark:text-[#34D399] hover:underline whitespace-nowrap"
                       >
-                        Ažuriraj sada
+                        {email.actionLabel}
                       </button>
                     )}
                     <button

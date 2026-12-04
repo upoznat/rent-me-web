@@ -1,13 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Flag,
   KeyRound,
   Lock,
   LogOut,
+  Mail,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
+  SlidersHorizontal,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   AdminAuthMode,
@@ -25,22 +36,39 @@ import {
   resetAdminPricingConfig,
   saveAdminPricingConfig,
 } from '../services/listingPricing';
+import {
+  ListingReport,
+  fetchAdminReports,
+  formatReportTimestamp,
+  getReportReasonLabel,
+  moderateListingReport,
+} from '../services/listingReports';
+
+type AdminModalTab = 'reports' | 'pricing';
+type ReportFilterTab = 'pending' | 'hidden' | 'dismissed' | 'all';
 
 interface AdminPricingModalProps {
   pricingConfig: ListingPricingConfig;
   adminToken: string | null;
+  initialTab?: AdminModalTab;
   onChangeAdminToken: (token: string | null) => void;
   onPricingUpdated: (next: ListingPricingConfig) => void;
+  onHiddenListingsChanged?: (hiddenIds: string[], feedbackMessage?: string) => void;
+  onInspectListing?: (equipmentId: string) => void;
   onClose: () => void;
 }
 
 export function AdminPricingModal({
   pricingConfig,
   adminToken,
+  initialTab = 'reports',
   onChangeAdminToken,
   onPricingUpdated,
+  onHiddenListingsChanged,
+  onInspectListing,
   onClose,
 }: AdminPricingModalProps) {
+  const [activeTab, setActiveTab] = useState<AdminModalTab>(initialTab);
   const [authMode, setAuthMode] = useState<AdminAuthMode | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(Boolean(adminToken));
   const [statusLoading, setStatusLoading] = useState(true);
@@ -49,6 +77,16 @@ export function AdminPricingModal({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  // Reports moderation state
+  const [reports, setReports] = useState<ListingReport[]>([]);
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportsError, setReportsError] = useState<string | null>(null);
+  const [reportsNotice, setReportsNotice] = useState<string | null>(null);
+  const [reportFilter, setReportFilter] = useState<ReportFilterTab>('pending');
+  const [noteByReportId, setNoteByReportId] = useState<Record<string, string>>({});
+  const [moderatingReportId, setModeratingReportId] = useState<string | null>(null);
 
   // Pricing moderation form state
   const [draftTiers, setDraftTiers] = useState<ListingPricingTier[]>(() =>
@@ -103,7 +141,9 @@ export function AdminPricingModal({
       })
       .catch((err) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'Greška pri proveri administratorskog pristupa.');
+        setError(
+          err instanceof Error ? err.message : 'Greška pri proveri administratorskog pristupa.'
+        );
       })
       .finally(() => {
         if (active) setStatusLoading(false);
@@ -112,6 +152,95 @@ export function AdminPricingModal({
       active = false;
     };
   }, [adminToken, onChangeAdminToken]);
+
+  const loadReports = useCallback(
+    async (token: string) => {
+      setReportsLoading(true);
+      setReportsError(null);
+      try {
+        const result = await fetchAdminReports(token);
+        setReports(result.reports);
+        setHiddenIds(result.hiddenListingIds);
+        onHiddenListingsChanged?.(result.hiddenListingIds);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Učitavanje prijava nije uspelo.';
+        setReportsError(msg);
+        if (msg.toLowerCase().includes('administratorska prijava')) {
+          onChangeAdminToken(null);
+          setIsAuthenticated(false);
+        }
+      } finally {
+        setReportsLoading(false);
+      }
+    },
+    [onChangeAdminToken, onHiddenListingsChanged]
+  );
+
+  useEffect(() => {
+    if (isAuthenticated && adminToken) {
+      void loadReports(adminToken);
+    }
+  }, [isAuthenticated, adminToken, loadReports]);
+
+  const hiddenIdSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
+
+  const reportCounts = useMemo(() => {
+    let pending = 0;
+    let hidden = 0;
+    let dismissed = 0;
+    for (const r of reports) {
+      if (r.status === 'pending') pending += 1;
+      else if (r.status === 'hidden') hidden += 1;
+      else if (r.status === 'dismissed') dismissed += 1;
+    }
+    return {
+      pending,
+      hidden,
+      dismissed,
+      all: reports.length,
+    };
+  }, [reports]);
+
+  const filteredReports = useMemo(() => {
+    if (reportFilter === 'all') return reports;
+    return reports.filter((r) => r.status === reportFilter);
+  }, [reports, reportFilter]);
+
+  const handleModerateReport = async (
+    report: ListingReport,
+    action: 'hide' | 'dismiss' | 'restore'
+  ) => {
+    if (!adminToken) return;
+    setReportsError(null);
+    setReportsNotice(null);
+    setModeratingReportId(report.id);
+
+    try {
+      const note = noteByReportId[report.id];
+      const result = await moderateListingReport(adminToken, report.id, action, note);
+      setReports(result.reports);
+      setHiddenIds(result.hiddenListingIds);
+
+      const feedback =
+        action === 'hide'
+          ? `Oglas „${report.equipmentTitle}“ je sakriven iz javnog kataloga.`
+          : action === 'restore'
+            ? `Oglas „${report.equipmentTitle}“ je ponovo vidljiv u javnom katalogu.`
+            : `Prijava ${report.id} je odbačena, a oglas ostaje vidljiv.`;
+
+      setReportsNotice(feedback);
+      onHiddenListingsChanged?.(result.hiddenListingIds, feedback);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Moderatorska akcija nije uspela.';
+      setReportsError(msg);
+      if (msg.toLowerCase().includes('administratorska prijava')) {
+        onChangeAdminToken(null);
+        setIsAuthenticated(false);
+      }
+    } finally {
+      setModeratingReportId(null);
+    }
+  };
 
   const handleClaimAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -166,8 +295,11 @@ export function AdminPricingModal({
     await logoutAdmin(adminToken);
     onChangeAdminToken(null);
     setIsAuthenticated(false);
+    setReports([]);
     setSuccessMsg(null);
+    setReportsNotice(null);
     setError(null);
+    setReportsError(null);
   };
 
   const handleTierFieldChange = (
@@ -234,7 +366,7 @@ export function AdminPricingModal({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Greška pri čuvanju cena.';
       setError(msg);
-      if (msg.toLowerCase().includes('prijava')) {
+      if (msg.toLowerCase().includes('administratorska prijava')) {
         onChangeAdminToken(null);
         setIsAuthenticated(false);
       }
@@ -264,9 +396,13 @@ export function AdminPricingModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="admin-pricing-modal-title"
+      onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#111827]/60 dark:bg-black/75 backdrop-blur-[2px] overflow-y-auto"
     >
-      <div className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl shadow-2xl w-full max-w-4xl my-auto overflow-hidden">
+      <div
+        onClick={(event) => event.stopPropagation()}
+        className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl shadow-2xl w-full max-w-4xl my-auto overflow-hidden"
+      >
         {/* Header */}
         <div className="px-6 py-4 border-b border-[#E5E7EB] dark:border-[#263244] flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -278,10 +414,10 @@ export function AdminPricingModal({
                 id="admin-pricing-modal-title"
                 className="text-base sm:text-lg font-bold text-[#111827] dark:text-[#F9FAFB] truncate"
               >
-                Moderacija cena paketa · Administrator sajta
+                Moderacija sajta · Administrator
               </h2>
               <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                Upravljanje orijentacionim cenama za pakete od 10, 20, 50, 100 i 500 oglasa
+                Pregled prijavljenih oglasa i upravljanje cenovnikom paketa
               </p>
             </div>
           </div>
@@ -300,7 +436,7 @@ export function AdminPricingModal({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Zatvori moderaciju cena"
+              aria-label="Zatvori moderatorski panel"
               className="p-2 rounded-lg text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#1E293B] transition-colors"
             >
               <X className="w-5 h-5" />
@@ -308,8 +444,44 @@ export function AdminPricingModal({
           </div>
         </div>
 
+        {/* Authenticated section tabs */}
+        {!statusLoading && isAuthenticated && (
+          <div className="px-6 pt-2.5 border-b border-[#E5E7EB] dark:border-[#263244] flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setActiveTab('reports')}
+              className={`pb-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 ${
+                activeTab === 'reports'
+                  ? 'border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#60A5FA]'
+                  : 'border-transparent text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
+              }`}
+            >
+              <Flag className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Prijavljeni oglasi</span>
+              {reportCounts.pending > 0 && (
+                <span className="font-mono tabular-nums text-xs text-[#B91C1C] dark:text-[#F87171]">
+                  ({reportCounts.pending})
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('pricing')}
+              className={`pb-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 ${
+                activeTab === 'pricing'
+                  ? 'border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#60A5FA]'
+                  : 'border-transparent text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Cenovnik i paketi</span>
+            </button>
+          </div>
+        )}
+
         {/* Body */}
-        <div className="max-h-[78vh] overflow-y-auto p-6">
+        <div className="max-h-[76vh] overflow-y-auto p-6">
           {statusLoading ? (
             <div className="py-12 text-center text-sm text-[#6B7280] dark:text-[#9CA3AF]">
               Provera administratorskog pristupa...
@@ -328,7 +500,7 @@ export function AdminPricingModal({
                     </h3>
                     <p className="text-xs text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed">
                       Lozinka se čuva zaštićena na serveru i omogućava samo administratoru sajta da
-                      menja cene paketa oglasa.
+                      pregleda prijave oglasa i menja cenovnik paketa.
                     </p>
                   </div>
 
@@ -400,8 +572,8 @@ export function AdminPricingModal({
                       Prijava administratora sajta
                     </h3>
                     <p className="text-xs text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed">
-                      Unesite administratorsku lozinku da biste moderirali mesečne cene paketa i
-                      cenu pojedinačnog dodatnog oglasa.
+                      Unesite administratorsku lozinku da biste pregledali prijave oglasa ili
+                      moderirali cene paketa.
                     </p>
                   </div>
 
@@ -439,6 +611,259 @@ export function AdminPricingModal({
                     {authSubmitting ? 'Provera...' : 'Prijavi se kao administrator'}
                   </button>
                 </form>
+              )}
+            </div>
+          ) : activeTab === 'reports' ? (
+            <div className="space-y-5">
+              {/* Filter bar + refresh */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="inline-flex items-center flex-wrap gap-1 p-1 bg-[#F3F4F6] dark:bg-[#161F2E] rounded-lg">
+                  {(
+                    [
+                      { id: 'pending', label: `Na čekanju (${reportCounts.pending})` },
+                      { id: 'hidden', label: `Sakriveni (${reportCounts.hidden})` },
+                      { id: 'dismissed', label: `Odbačene (${reportCounts.dismissed})` },
+                      { id: 'all', label: `Sve (${reportCounts.all})` },
+                    ] as { id: ReportFilterTab; label: string }[]
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setReportFilter(tab.id)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums ${
+                        reportFilter === tab.id
+                          ? 'bg-white dark:bg-[#0B0F17] text-[#111827] dark:text-[#F9FAFB] shadow-sm'
+                          : 'text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={reportsLoading || !adminToken}
+                  onClick={() => {
+                    if (adminToken) void loadReports(adminToken);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#374151] dark:text-[#D1D5DB] bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] hover:border-[#CBD5E1] dark:hover:border-[#334155] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${reportsLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  Osveži listu
+                </button>
+              </div>
+
+              {reportsError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 text-xs font-medium text-[#B91C1C] dark:text-[#F87171]"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{reportsError}</span>
+                </div>
+              )}
+
+              {reportsNotice && (
+                <div
+                  role="status"
+                  className="flex items-center gap-1.5 text-xs font-semibold text-[#047857] dark:text-[#34D399]"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{reportsNotice}</span>
+                </div>
+              )}
+
+              {reportsLoading && reports.length === 0 ? (
+                <div className="py-10 text-center text-sm text-[#6B7280] dark:text-[#9CA3AF]">
+                  Učitavanje pristiglih prijava...
+                </div>
+              ) : filteredReports.length === 0 ? (
+                <div className="py-12 text-center border-t border-[#E5E7EB] dark:border-[#263244] space-y-1.5">
+                  <p className="text-sm font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                    {reportFilter === 'pending'
+                      ? 'Trenutno nema prijava na čekanju'
+                      : 'Nema prijava u izabranom filteru'}
+                  </p>
+                  <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+                    Kada korisnici prijave sporan oglas, prijava će se odmah pojaviti ovde za
+                    moderatorski pregled.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5E7EB] dark:divide-[#263244] border-t border-b border-[#E5E7EB] dark:border-[#263244]">
+                  {filteredReports.map((report) => {
+                    const isCurrentlyHidden = hiddenIdSet.has(report.equipmentId);
+                    const isBusy = moderatingReportId === report.id;
+                    const noteValue = noteByReportId[report.id] ?? report.moderatorNote ?? '';
+
+                    return (
+                      <article key={report.id} className="py-5 space-y-3.5">
+                        {/* Top metadata row: ID · date · status */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-[#6B7280] dark:text-[#9CA3AF]">
+                            <span className="font-mono tabular-nums font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                              {report.id}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              {formatReportTimestamp(report.createdAt)}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{report.category}</span>
+                          </div>
+
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-semibold whitespace-nowrap ${
+                              report.status === 'pending'
+                                ? 'text-[#B45309] dark:text-[#FBBF24]'
+                                : report.status === 'hidden'
+                                  ? 'text-[#B91C1C] dark:text-[#F87171]'
+                                  : report.status === 'restored'
+                                    ? 'text-[#047857] dark:text-[#34D399]'
+                                    : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                            }`}
+                          >
+                            {report.status === 'pending' ? (
+                              <>
+                                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                Na čekanju
+                              </>
+                            ) : report.status === 'hidden' ? (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                Oglas sakriven
+                              </>
+                            ) : report.status === 'restored' ? (
+                              <>
+                                <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                Oglas vraćen
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                Prijava odbačena
+                              </>
+                            )}
+                          </span>
+                        </div>
+
+                        {/* Listing title & advertiser */}
+                        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
+                          <div className="min-w-0 space-y-0.5">
+                            <h3 className="text-sm sm:text-[15px] font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                              {report.equipmentTitle}
+                            </h3>
+                            <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+                              Oglašivač: {report.ownerName} · {report.city}
+                              {isCurrentlyHidden ? ' · Trenutno sakriven iz javnog kataloga' : ''}
+                            </p>
+                          </div>
+
+                          {onInspectListing && !isCurrentlyHidden && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onInspectListing(report.equipmentId);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline whitespace-nowrap shrink-0"
+                            >
+                              Otvori oglas
+                              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Reason & reporter description */}
+                        <div className="space-y-1.5 text-sm">
+                          <div className="text-xs font-semibold text-[#B91C1C] dark:text-[#F87171]">
+                            Razlog: {getReportReasonLabel(report.reason)}
+                          </div>
+                          <p className="text-sm text-[#374151] dark:text-[#D1D5DB] leading-relaxed whitespace-pre-wrap">
+                            {report.description}
+                          </p>
+                          {report.reporterEmail && (
+                            <div className="inline-flex items-center gap-1.5 text-xs text-[#4B5563] dark:text-[#9CA3AF] pt-0.5">
+                              <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Kontakt podnosioca:</span>
+                              <span className="font-mono text-[#111827] dark:text-[#F9FAFB]">
+                                {report.reporterEmail}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Moderator note + action controls */}
+                        <div className="pt-2 flex flex-col md:flex-row md:items-center gap-3">
+                          <input
+                            type="text"
+                            maxLength={300}
+                            aria-label={`Napomena moderatora za prijavu ${report.id}`}
+                            value={noteValue}
+                            onChange={(e) =>
+                              setNoteByReportId((prev) => ({
+                                ...prev,
+                                [report.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Interna napomena moderatora (opciono)..."
+                            className="flex-1 px-3 py-1.5 text-xs bg-white dark:bg-[#0B0F17] border border-[#E5E7EB] dark:border-[#334155] rounded-lg text-[#111827] dark:text-[#F9FAFB] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6B7280] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
+                          />
+
+                          <div className="flex items-center flex-wrap gap-2 shrink-0">
+                            {!isCurrentlyHidden ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleModerateReport(report, 'hide')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-[#DC2626] dark:hover:bg-[#B91C1C] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                              >
+                                <EyeOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                {isBusy ? 'Obrada...' : 'Sakrij oglas'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleModerateReport(report, 'restore')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#047857] dark:text-[#34D399] bg-[#ECFDF5] dark:bg-[#064E3B]/35 border border-[#A7F3D0] dark:border-[#047857] hover:bg-[#D1FAE5] dark:hover:bg-[#064E3B]/55 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                              >
+                                <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                {isBusy ? 'Obrada...' : 'Vrati oglas u katalog'}
+                              </button>
+                            )}
+
+                            {report.status !== 'dismissed' && !isCurrentlyHidden && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleModerateReport(report, 'dismiss')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#374151] dark:text-[#D1D5DB] bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] hover:border-[#CBD5E1] dark:hover:border-[#334155] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                              >
+                                <XCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                Odbaci prijavu
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {report.reviewedAt && (
+                          <div className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                            Obrađeno:{' '}
+                            <span className="font-mono tabular-nums">
+                              {formatReportTimestamp(report.reviewedAt)}
+                            </span>
+                            {report.moderatorNote ? ` · Beleška: ${report.moderatorNote}` : ''}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
               )}
             </div>
           ) : (

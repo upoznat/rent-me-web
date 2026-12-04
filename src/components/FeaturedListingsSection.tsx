@@ -5,7 +5,7 @@ import { EquipmentCard } from './EquipmentCard';
 
 interface FeaturedListingsSectionProps {
   items: EquipmentItem[];
-  activeMarketplaceSection: MarketplaceSection;
+  activeMarketplaceSection?: MarketplaceSection | null;
   ownerMap: Map<string, OwnerProfile>;
   fallbackOwner: OwnerProfile;
   displayUnit: RentalUnit;
@@ -30,7 +30,7 @@ const FILTER_TABS: { id: 'all' | MarketplaceSection; label: string }[] = [
 
 export function FeaturedListingsSection({
   items,
-  activeMarketplaceSection,
+  activeMarketplaceSection = null,
   ownerMap,
   fallbackOwner,
   displayUnit,
@@ -67,7 +67,7 @@ export function FeaturedListingsSection({
         : items.filter((item) => (item.section ?? 'iznajmljivanje') === sectionTab);
 
     return [...filtered].sort((a, b) => {
-      if (sectionTab === 'all') {
+      if (sectionTab === 'all' && activeMarketplaceSection) {
         const aMatchesCurrent = (a.section ?? 'iznajmljivanje') === activeMarketplaceSection ? 1 : 0;
         const bMatchesCurrent = (b.section ?? 'iznajmljivanje') === activeMarketplaceSection ? 1 : 0;
         if (bMatchesCurrent !== aMatchesCurrent) return bMatchesCurrent - aMatchesCurrent;

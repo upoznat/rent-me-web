@@ -1,4 +1,16 @@
-import { Award, Check, Eye, Heart, Navigation, Phone, PhoneOff, Scale, Star } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Award,
+  Check,
+  Eye,
+  Heart,
+  Navigation,
+  Phone,
+  PhoneOff,
+  Scale,
+  Star,
+} from 'lucide-react';
 import { EquipmentItem, MarketplaceSection, OwnerProfile, RentalUnit } from '../types/rental';
 import {
   formatFavoritesLabel,
@@ -9,6 +21,7 @@ import {
   getItemViewsCount,
   getUnitSuffix,
 } from '../data/mockMarketplace';
+import { getWeeklyPriceChange } from '../services/categoryPriceTrends';
 import { formatDistanceKm } from '../services/geolocation';
 import { isListingCurrentlyFeatured } from '../services/listingPricing';
 import { SafeImage } from './SafeImage';
@@ -51,6 +64,7 @@ export function EquipmentCard({
 }: EquipmentCardProps) {
   const section = item.section ?? 'iznajmljivanje';
   const activePrice = getItemDisplayPrice(item, displayUnit);
+  const weeklyPriceChange = getWeeklyPriceChange(item);
   const viewsCount = getItemViewsCount(item);
   const favoritesCount = getItemFavoritesCount(item);
   const isFeatured = isListingCurrentlyFeatured(item);
@@ -283,35 +297,63 @@ export function EquipmentCard({
           onClick={() => onSelect(item)}
           className="text-left pt-3.5 border-t border-[#F3F4F6] dark:border-[#1F2937] space-y-1 w-full focus-visible:outline-2 focus-visible:outline-[#1D4ED8] rounded"
         >
-          <div className="flex items-baseline justify-between gap-3">
-            <div>
-              <span className="text-[16px] font-bold text-[#111827] dark:text-[#F9FAFB] font-mono tabular-nums">
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5 min-w-0">
+              <span className="text-[16px] font-bold text-[#111827] dark:text-[#F9FAFB] font-mono tabular-nums whitespace-nowrap">
                 {formatRsd(activePrice)}
               </span>
               {section === 'iznajmljivanje' && (
-                <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] ml-1">
+                <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] whitespace-nowrap">
                   {getUnitSuffix(displayUnit)}
                 </span>
               )}
               {section === 'usluge' && (
-                <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] ml-1">
+                <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] whitespace-nowrap">
                   {item.servicePricingLabel || 'po dolasku'}
+                </span>
+              )}
+              {weeklyPriceChange && (
+                <span
+                  title={
+                    weeklyPriceChange.direction === 'down'
+                      ? `Cena pala za ${Math.abs(weeklyPriceChange.deltaPct)}% u odnosu na prošlu nedelju (bilo ${formatRsd(weeklyPriceChange.previousPrice)})`
+                      : `Cena porasla za ${weeklyPriceChange.deltaPct}% u odnosu na prošlu nedelju (bilo ${formatRsd(weeklyPriceChange.previousPrice)})`
+                  }
+                  aria-label={
+                    weeklyPriceChange.direction === 'down'
+                      ? `Cena pala za ${Math.abs(weeklyPriceChange.deltaPct)}% u odnosu na prošlu nedelju`
+                      : `Cena porasla za ${weeklyPriceChange.deltaPct}% u odnosu na prošlu nedelju`
+                  }
+                  className={`inline-flex items-center gap-0.5 text-[11px] font-mono tabular-nums font-semibold whitespace-nowrap ${
+                    weeklyPriceChange.direction === 'down'
+                      ? 'text-[#047857] dark:text-[#34D399]'
+                      : 'text-[#B91C1C] dark:text-[#F87171]'
+                  }`}
+                >
+                  {weeklyPriceChange.direction === 'down' ? (
+                    <ArrowDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ArrowUp className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  )}
+                  {weeklyPriceChange.deltaPct > 0
+                    ? `+${weeklyPriceChange.deltaPct}%`
+                    : `${weeklyPriceChange.deltaPct}%`}
                 </span>
               )}
             </div>
 
             {section === 'iznajmljivanje' && (
-              <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] font-mono tabular-nums">
+              <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] font-mono tabular-nums shrink-0 whitespace-nowrap">
                 Depozit {formatRsd(item.deposit)}
               </span>
             )}
             {section === 'kupovina_prodaja' && (
-              <span className="text-xs text-[#047857] dark:text-[#34D399] font-medium">
+              <span className="text-xs text-[#047857] dark:text-[#34D399] font-medium shrink-0 whitespace-nowrap">
                 Direktan kontakt
               </span>
             )}
             {section === 'usluge' && (
-              <span className="text-xs text-[#1D4ED8] dark:text-[#60A5FA] font-medium">
+              <span className="text-xs text-[#1D4ED8] dark:text-[#60A5FA] font-medium shrink-0 whitespace-nowrap">
                 Slobodni termini
               </span>
             )}

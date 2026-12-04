@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Award,
   Briefcase,
@@ -25,6 +26,7 @@ import {
 } from './types/rental';
 import {
   CURRENT_USER_OWNER_ID,
+  IMAGE_ASSETS,
   INITIAL_CONVERSATIONS,
   INITIAL_EQUIPMENT,
   INITIAL_OWNERS,
@@ -44,6 +46,11 @@ import {
 } from './data/serbiaMunicipalities';
 import { LEGACY_SALE_CATEGORY_MAP, SALE_GROUPS } from './data/saleGroups';
 import { LEGACY_RENTAL_CATEGORY_MAP, RENTAL_GROUPS } from './data/rentalGroups';
+import {
+  LEGACY_SERVICE_CATEGORY_MAP,
+  LEGACY_SERVICE_CATEGORY_NAMES,
+  matchesServiceCategory,
+} from './data/serviceGroups';
 import { Header } from './components/Header';
 import { EquipmentCard } from './components/EquipmentCard';
 import { EquipmentDetail } from './components/EquipmentDetail';
@@ -62,9 +69,22 @@ import { ComparisonModal } from './components/ComparisonModal';
 import { PriceRangeSlider } from './components/PriceRangeSlider';
 import { DistanceRadiusFilter } from './components/DistanceRadiusFilter';
 import { SaleGroupsSidebar } from './components/SaleGroupsSidebar';
+import { ServiceCategoryDropdown } from './components/ServiceCategoryDropdown';
 import { EmailNotificationToast } from './components/EmailNotificationToast';
+import { PriceAlertModal } from './components/PriceAlertModal';
 import { SafeImage } from './components/SafeImage';
-import { EmailNotification } from './services/emailNotifications';
+import {
+  DEFAULT_EMAIL_RECIPIENT,
+  EmailNotification,
+} from './services/emailNotifications';
+import {
+  PriceAlertSubscription,
+  buildPriceAlertEmailNotification,
+  getPriceAlertUnitLabel,
+  loadPriceAlerts,
+  savePriceAlerts,
+} from './services/priceAlerts';
+import { getListingBasePrice } from './services/categoryPriceTrends';
 import {
   GeoCoords,
   GeolocationStatus,
@@ -108,6 +128,11 @@ import {
 import { AdminPricingModal } from './components/AdminPricingModal';
 import { FeaturedListingsSection } from './components/FeaturedListingsSection';
 import { PromoteListingModal } from './components/PromoteListingModal';
+import { ReportListingModal } from './components/ReportListingModal';
+import {
+  SubmitListingReportResponse,
+  fetchHiddenListingIds,
+} from './services/listingReports';
 
 const STORAGE_KEYS = {
   equipment: 'pozajmi_equipment_v1',
@@ -175,9 +200,25 @@ function loadStored<T>(key: string, fallback: T): T {
   }
 }
 
+const HOME_HERO_CONFIG = {
+  eyebrow: 'Rentirajme.rs · Iznajmljivanje, kupovina-prodaja i usluge širom Srbije',
+  heroTitle: 'Sve za iznajmljivanje, kupovinu i usluge na jednom mestu',
+  heroSubtitle:
+    'Izaberite jednu od tri glavne sekcije iznad za pregled kompletnog kataloga ili pretražite sve oglase odjednom. Na naslovnoj strani izdvojeni su aktivni istaknuti oglasi.',
+  searchPlaceholder: 'Pretražite opremu za najam, prodaju ili usluge...',
+  heroImage: IMAGE_ASSETS.heroRental,
+  heroImageAlt: 'Nekretnine, vozila, oprema i usluge na platformi Rentirajme.rs',
+  metrics: [
+    { title: '3 glavne sekcije', subtitle: 'Iznajmljivanje, kupovina-prodaja i usluge' },
+    { title: '0% provizije', subtitle: 'Direktan dogovor bez posredovanja za robu' },
+    { title: 'Direktan kontakt', subtitle: 'Poruka ili poziv oglašivaču bez posrednika' },
+    { title: 'Istaknuti oglasi', subtitle: 'Ekskluzivan prikaz samo na naslovnoj strani' },
+  ],
+};
+
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('catalog');
-  const [activeSection, setActiveSection] = useState<MarketplaceSection>('iznajmljivanje');
+  const [activeSection, setActiveSection] = useState<MarketplaceSection | null>(null);
   const [equipment, setEquipment] = useState<EquipmentItem[]>(() => {
     const stored = loadStored(STORAGE_KEYS.equipment, INITIAL_EQUIPMENT);
     const seedById = new Map(INITIAL_EQUIPMENT.map((item) => [item.id, item]));
@@ -190,7 +231,11 @@ export default function App() {
           ? LEGACY_SALE_CATEGORY_MAP[item.category]
           : section === 'iznajmljivanje' && LEGACY_RENTAL_CATEGORY_MAP[item.category]
             ? LEGACY_RENTAL_CATEGORY_MAP[item.category]
-            : item.category;
+            : section === 'usluge' && seed && LEGACY_SERVICE_CATEGORY_NAMES.has(item.category)
+              ? seed.category
+              : section === 'usluge' && LEGACY_SERVICE_CATEGORY_MAP[item.category]
+                ? LEGACY_SERVICE_CATEGORY_MAP[item.category]
+                : item.category;
       return {
         ...item,
         section,
@@ -269,6 +314,7 @@ export default function App() {
 
   // Catalog filter state
   const [searchQuery, setSearchQuery] = useState('');
+  const [hasSubmittedSearch, setHasSubmittedSearch] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<EquipmentCategory>('Sve');
   const [selectedCity, setSelectedCity] = useState<City>('Svi gradovi');
   const [selectedRentalUnit, setSelectedRentalUnit] = useState<RentalUnit>('day');
@@ -279,8 +325,18 @@ export default function App() {
   const [geoError, setGeoError] = useState<string | null>(null);
   const [radiusKm, setRadiusKm] = useState<number>(25);
 
-  // Active modals & detail view
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  // Active modals & detail view (supports shared ?oglas=<id> deep-link)
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(() => {
+    try {
+      const paramId = new URLSearchParams(window.location.search).get('oglas');
+      if (paramId && equipment.some((it) => it.id === paramId)) {
+        return paramId;
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+    return null;
+  });
   const [selectedOwnerId, setSelectedOwnerId] = useState<string | null>(null);
   const [reviewsOwnerFilter, setReviewsOwnerFilter] = useState<string>('all');
   const [reviewsSentimentFilter, setReviewsSentimentFilter] = useState<
@@ -308,8 +364,16 @@ export default function App() {
   // Admin Bearer token is kept strictly in React memory (never persisted to localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminPricingModalOpen, setAdminPricingModalOpen] = useState(false);
+  const [adminModalInitialTab, setAdminModalInitialTab] = useState<'reports' | 'pricing'>('reports');
+  const [hiddenListingIds, setHiddenListingIds] = useState<string[]>([]);
+  const [reportedListingIds, setReportedListingIds] = useState<string[]>([]);
+  const [reportModalItem, setReportModalItem] = useState<EquipmentItem | null>(null);
   const [promoteModalOpen, setPromoteModalOpen] = useState(false);
   const [promoteInitialListingId, setPromoteInitialListingId] = useState<string | null>(null);
+  const [priceAlerts, setPriceAlerts] = useState<PriceAlertSubscription[]>(() =>
+    loadPriceAlerts()
+  );
+  const [priceAlertModalItem, setPriceAlertModalItem] = useState<EquipmentItem | null>(null);
   const [externalPreviewEmail, setExternalPreviewEmail] = useState<EmailNotification | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [emailNotifications, setEmailNotifications] = useState<EmailNotification[]>([]);
@@ -324,6 +388,13 @@ export default function App() {
       .catch(() => {
         // Keep cached/default indicative pricing if server is temporarily unavailable
       });
+    fetchHiddenListingIds()
+      .then((hiddenIds) => {
+        if (active) setHiddenListingIds(hiddenIds);
+      })
+      .catch(() => {
+        // Ignore transient moderation status fetch errors
+      });
     return () => {
       active = false;
     };
@@ -337,6 +408,23 @@ export default function App() {
       root.classList.remove('dark');
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (selectedItemId) {
+        if (url.searchParams.get('oglas') !== selectedItemId) {
+          url.searchParams.set('oglas', selectedItemId);
+          window.history.replaceState(null, '', url.toString());
+        }
+      } else if (url.searchParams.has('oglas')) {
+        url.searchParams.delete('oglas');
+        window.history.replaceState(null, '', url.toString());
+      }
+    } catch {
+      // Ignore history API restrictions in embedded preview contexts
+    }
+  }, [selectedItemId]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -406,7 +494,20 @@ export default function App() {
     return map;
   }, [owners]);
 
-  const activeSectionConfig = useMemo(() => getSectionConfig(activeSection), [activeSection]);
+  const activeSectionConfig = useMemo(
+    () => (activeSection ? getSectionConfig(activeSection) : null),
+    [activeSection]
+  );
+
+  const heroConfig = activeSectionConfig ?? HOME_HERO_CONFIG;
+
+  const hiddenListingIdSet = useMemo(() => new Set(hiddenListingIds), [hiddenListingIds]);
+  const reportedListingIdSet = useMemo(() => new Set(reportedListingIds), [reportedListingIds]);
+
+  const publicEquipment = useMemo(
+    () => equipment.filter((item) => !hiddenListingIdSet.has(item.id)),
+    [equipment, hiddenListingIdSet]
+  );
 
   const sectionCounts = useMemo(() => {
     const counts: Record<MarketplaceSection, number> = {
@@ -414,21 +515,28 @@ export default function App() {
       kupovina_prodaja: 0,
       usluge: 0,
     };
-    for (const item of equipment) {
+    for (const item of publicEquipment) {
       if (item.available === false) continue;
       const sec = item.section ?? 'iznajmljivanje';
       counts[sec] += 1;
     }
     return counts;
-  }, [equipment]);
+  }, [publicEquipment]);
 
   const sectionEquipment = useMemo(
     () =>
-      equipment.filter(
-        (item) => item.available !== false && (item.section ?? 'iznajmljivanje') === activeSection
-      ),
-    [equipment, activeSection]
+      activeSection === null
+        ? []
+        : publicEquipment.filter(
+            (item) =>
+              item.available !== false && (item.section ?? 'iznajmljivanje') === activeSection
+          ),
+    [publicEquipment, activeSection]
   );
+
+  const isHomeSearchActive =
+    activeSection === null &&
+    (searchQuery.trim().length > 0 || selectedCity !== 'Svi gradovi');
 
   const myListings = useMemo(
     () => equipment.filter((item) => item.ownerId === CURRENT_USER_OWNER_ID),
@@ -436,8 +544,8 @@ export default function App() {
   );
 
   const featuredEquipment = useMemo(
-    () => equipment.filter((item) => isListingCurrentlyFeatured(item)),
-    [equipment]
+    () => publicEquipment.filter((item) => isListingCurrentlyFeatured(item)),
+    [publicEquipment]
   );
 
   const startingFeaturedPriceRsd = useMemo(() => {
@@ -572,6 +680,19 @@ export default function App() {
     setSelectedCategory('Sve');
     setPriceRange(null);
     setSelectedItemId(null);
+    setHasSubmittedSearch(false);
+  };
+
+  const handleReturnToHome = () => {
+    setActiveSection(null);
+    setSearchQuery('');
+    setSelectedCity('Svi gradovi');
+    setSelectedCategory('Sve');
+    setPriceRange(null);
+    setSelectedItemId(null);
+    setSelectedOwnerId(null);
+    setHasSubmittedSearch(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectRentalUnit = (unit: RentalUnit) => {
@@ -633,12 +754,67 @@ export default function App() {
     return Number.isFinite(nearest) ? nearest : null;
   }, [isDistanceFilterActive, sectionEquipment, itemDistanceById]);
 
+  const homeSearchResults = useMemo(() => {
+    if (!isHomeSearchActive) return [];
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+
+    const matches = publicEquipment.filter((item) => {
+      if (item.available === false) return false;
+      if (!matchesMunicipality(item, selectedCity)) return false;
+      if (normalizedQuery) {
+        const haystack =
+          `${item.title} ${item.description} ${item.city} ${item.category}`.toLowerCase();
+        if (!haystack.includes(normalizedQuery)) return false;
+      }
+      return true;
+    });
+
+    return [...matches].sort((a, b) => {
+      if (sortBy === 'price_asc') {
+        return (
+          getItemDisplayPrice(a, selectedRentalUnit) - getItemDisplayPrice(b, selectedRentalUnit)
+        );
+      }
+      if (sortBy === 'price_desc') {
+        return (
+          getItemDisplayPrice(b, selectedRentalUnit) - getItemDisplayPrice(a, selectedRentalUnit)
+        );
+      }
+      if (sortBy === 'views_desc') {
+        return getItemViewsCount(b) - getItemViewsCount(a);
+      }
+      if (sortBy === 'favorites_desc') {
+        return getItemFavoritesCount(b) - getItemFavoritesCount(a);
+      }
+      if (sortBy === 'rating_desc') {
+        const ratingA = ownerMap.get(a.ownerId)?.averageRating ?? 0;
+        const ratingB = ownerMap.get(b.ownerId)?.averageRating ?? 0;
+        return ratingB - ratingA;
+      }
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  }, [
+    isHomeSearchActive,
+    publicEquipment,
+    selectedCity,
+    searchQuery,
+    sortBy,
+    selectedRentalUnit,
+    ownerMap,
+  ]);
+
   const filteredEquipment = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
     const [minPrice, maxPrice] = activePriceRange;
 
     const matches = sectionEquipment.filter((item) => {
-      if (selectedCategory !== 'Sve' && item.category !== selectedCategory) return false;
+      if (selectedCategory !== 'Sve') {
+        if (activeSection === 'usluge') {
+          if (!matchesServiceCategory(item.category, selectedCategory)) return false;
+        } else if (item.category !== selectedCategory) {
+          return false;
+        }
+      }
       if (!matchesMunicipality(item, selectedCity)) return false;
       if (isDistanceFilterActive) {
         const dist = itemDistanceById.get(item.id);
@@ -684,6 +860,7 @@ export default function App() {
       return b.createdAt.localeCompare(a.createdAt);
     });
   }, [
+    activeSection,
     sectionEquipment,
     selectedCategory,
     selectedCity,
@@ -702,39 +879,41 @@ export default function App() {
     [equipment, selectedItemId]
   );
 
+  const isSelectedItemHidden = Boolean(selectedItem && hiddenListingIdSet.has(selectedItem.id));
+
   const selectedOwner = useMemo(
     () => (selectedOwnerId ? ownerMap.get(selectedOwnerId) ?? null : null),
     [selectedOwnerId, ownerMap]
   );
 
   const selectedOwnerItems = useMemo(
-    () => (selectedOwnerId ? equipment.filter((item) => item.ownerId === selectedOwnerId) : []),
-    [equipment, selectedOwnerId]
+    () => (selectedOwnerId ? publicEquipment.filter((item) => item.ownerId === selectedOwnerId) : []),
+    [publicEquipment, selectedOwnerId]
   );
 
   const listingsCountByOwner = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const item of equipment) {
+    for (const item of publicEquipment) {
       counts.set(item.ownerId, (counts.get(item.ownerId) ?? 0) + 1);
     }
     return counts;
-  }, [equipment]);
+  }, [publicEquipment]);
 
   const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
 
   const favoriteItems = useMemo(
-    () => equipment.filter((item) => favoriteIdSet.has(item.id)),
-    [equipment, favoriteIdSet]
+    () => publicEquipment.filter((item) => favoriteIdSet.has(item.id)),
+    [publicEquipment, favoriteIdSet]
   );
 
   const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
 
   const comparedItems = useMemo(() => {
-    const itemById = new Map(equipment.map((item) => [item.id, item]));
+    const itemById = new Map(publicEquipment.map((item) => [item.id, item]));
     return compareIds
       .map((id) => itemById.get(id))
       .filter((item): item is EquipmentItem => Boolean(item));
-  }, [equipment, compareIds]);
+  }, [publicEquipment, compareIds]);
 
   const handleToggleCompare = (itemId: string) => {
     if (compareIdSet.has(itemId)) {
@@ -862,17 +1041,32 @@ export default function App() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setHasSubmittedSearch(true);
     saveRecentSearch(searchQuery, selectedCity);
-    const listEl = document.getElementById('oglasi-lista');
-    listEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.requestAnimationFrame(() => {
+      const listEl = document.getElementById('oglasi-lista');
+      listEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   };
 
   const handleApplyRecentSearch = (entry: RecentSearch) => {
     setSearchQuery(entry.query);
     setSelectedCity(entry.city);
+    setHasSubmittedSearch(true);
     saveRecentSearch(entry.query, entry.city);
-    const listEl = document.getElementById('oglasi-lista');
-    listEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.requestAnimationFrame(() => {
+      const listEl = document.getElementById('oglasi-lista');
+      listEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleResetAllSearchFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('Sve');
+    setSelectedCity('Svi gradovi');
+    setPriceRange(null);
+    handleDisableDistanceFilter();
+    setHasSubmittedSearch(false);
   };
 
   const handleRemoveRecentSearch = (index: number) => {
@@ -887,6 +1081,14 @@ export default function App() {
     setActiveView(view);
     setSelectedItemId(null);
     setSelectedOwnerId(null);
+    if (view === 'catalog') {
+      setActiveSection(null);
+      setSearchQuery('');
+      setSelectedCity('Svi gradovi');
+      setSelectedCategory('Sve');
+      setPriceRange(null);
+      setHasSubmittedSearch(false);
+    }
     if (view === 'reviews') {
       setReviewsOwnerFilter('all');
       setReviewsSentimentFilter('all');
@@ -1018,7 +1220,14 @@ export default function App() {
       ...prev,
     ]);
     setCreateListingOpen(false);
-    setActiveView(newItem.isFeatured ? 'catalog' : 'my_listings');
+    if (newItem.isFeatured) {
+      setActiveView('catalog');
+      setActiveSection(null);
+      setSearchQuery('');
+      setSelectedCity('Svi gradovi');
+    } else {
+      setActiveView('my_listings');
+    }
     setSelectedItemId(null);
     showToast(
       newItem.isFeatured
@@ -1088,34 +1297,86 @@ export default function App() {
     }
   };
 
+  const handleSavePriceAlert = (payload: {
+    equipmentId: string;
+    targetPriceRsd: number;
+    email: string;
+  }) => {
+    const targetItem = equipment.find((it) => it.id === payload.equipmentId);
+    if (!targetItem) return;
+
+    const currentPrice = getListingBasePrice(targetItem);
+    const unitLabel = getPriceAlertUnitLabel(targetItem);
+    const unitSuffix = unitLabel ? ` ${unitLabel}` : '';
+    const existing = priceAlerts.find((a) => a.equipmentId === payload.equipmentId);
+
+    const nextSubscription: PriceAlertSubscription = {
+      id: existing?.id ?? `pa-${Date.now()}`,
+      equipmentId: targetItem.id,
+      equipmentTitle: targetItem.title,
+      targetPriceRsd: payload.targetPriceRsd,
+      baselinePriceRsd: currentPrice,
+      unitLabel,
+      email: payload.email,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      triggeredAt: undefined,
+      triggeredPriceRsd: undefined,
+    };
+
+    const nextAlerts = existing
+      ? priceAlerts.map((a) =>
+          a.equipmentId === payload.equipmentId ? nextSubscription : a
+        )
+      : [nextSubscription, ...priceAlerts];
+
+    setPriceAlerts(nextAlerts);
+    savePriceAlerts(nextAlerts);
+    showToast(
+      existing
+        ? `Obaveštenje o padu cene je ažurirano (≤ ${payload.targetPriceRsd.toLocaleString('sr-RS')} RSD${unitSuffix}).`
+        : `Aktiviran Price Alert: obavestićemo vas čim cena padne na ili ispod ${payload.targetPriceRsd.toLocaleString('sr-RS')} RSD${unitSuffix}.`
+    );
+  };
+
+  const handleRemovePriceAlert = (equipmentId: string) => {
+    const nextAlerts = priceAlerts.filter((a) => a.equipmentId !== equipmentId);
+    setPriceAlerts(nextAlerts);
+    savePriceAlerts(nextAlerts);
+    showToast('Praćenje pada cene za ovaj oglas je uklonjeno.');
+  };
+
+  const handleTestPriceAlert = (alert: PriceAlertSubscription) => {
+    const targetItem = equipment.find((it) => it.id === alert.equipmentId);
+    if (!targetItem) return;
+    const simulatedPrice = alert.targetPriceRsd;
+    const email = buildPriceAlertEmailNotification(alert, targetItem, simulatedPrice, true);
+    pushEmailNotificationToast(email, 10000);
+  };
+
   const handleUpdateListing = (updatedItem: EquipmentItem) => {
     const todayIso = getTodayIsoDate();
-    const getBasePrice = (entry: EquipmentItem): number => {
-      const sec = entry.section ?? 'iznajmljivanje';
-      if (sec === 'kupovina_prodaja') return entry.salePrice ?? entry.pricePerDay;
-      if (sec === 'usluge') return entry.serviceRate ?? entry.pricePerDay;
-      return entry.rates?.day ?? entry.pricePerDay;
-    };
+    const existingItem = equipment.find((item) => item.id === updatedItem.id);
+    const prevPrice = existingItem ? getListingBasePrice(existingItem) : getListingBasePrice(updatedItem);
+    const nextPrice = getListingBasePrice(updatedItem);
 
     setEquipment((prev) =>
       prev.map((item) => {
         if (item.id !== updatedItem.id) return item;
-        const prevPrice = getBasePrice(item);
-        const nextPrice = getBasePrice(updatedItem);
+        const oldPrice = getListingBasePrice(item);
         let nextHistory = updatedItem.priceHistory ?? item.priceHistory;
 
-        if (nextPrice !== prevPrice) {
+        if (nextPrice !== oldPrice) {
           const baseHistory =
             nextHistory && nextHistory.length > 0
               ? [...nextHistory]
               : [
                   {
                     date: item.createdAt,
-                    price: prevPrice,
+                    price: oldPrice,
                     note: 'Početna cena',
                   },
                 ];
-          const note = nextPrice < prevPrice ? 'Sniženje cene' : 'Izmena cene';
+          const note = nextPrice < oldPrice ? 'Sniženje cene' : 'Izmena cene';
           const lastPoint = baseHistory[baseHistory.length - 1];
           if (lastPoint && lastPoint.date === todayIso) {
             baseHistory[baseHistory.length - 1] = {
@@ -1141,6 +1402,36 @@ export default function App() {
         };
       })
     );
+
+    // Trigger matching Price Alert email notification when price drops to or below target
+    if (nextPrice < prevPrice) {
+      const matchingAlert = priceAlerts.find(
+        (a) => a.equipmentId === updatedItem.id && nextPrice <= a.targetPriceRsd
+      );
+      if (matchingAlert) {
+        const triggeredNowIso = new Date().toISOString();
+        const updatedAlerts = priceAlerts.map((a) =>
+          a.id === matchingAlert.id
+            ? {
+                ...a,
+                equipmentTitle: updatedItem.title,
+                triggeredAt: triggeredNowIso,
+                triggeredPriceRsd: nextPrice,
+              }
+            : a
+        );
+        setPriceAlerts(updatedAlerts);
+        savePriceAlerts(updatedAlerts);
+        const alertEmail = buildPriceAlertEmailNotification(
+          matchingAlert,
+          updatedItem,
+          nextPrice,
+          false
+        );
+        pushEmailNotificationToast(alertEmail, 10000);
+      }
+    }
+
     setEditingItem(null);
     showToast('Izmene oglasa i datum dostupnosti su uspešno sačuvani.');
   };
@@ -1282,6 +1573,11 @@ export default function App() {
     setEquipment((prev) => prev.filter((item) => item.id !== itemId));
     setFavoriteIds((prev) => prev.filter((id) => id !== itemId));
     setCompareIds((prev) => prev.filter((id) => id !== itemId));
+    setPriceAlerts((prev) => {
+      const next = prev.filter((alert) => alert.equipmentId !== itemId);
+      savePriceAlerts(next);
+      return next;
+    });
     if (selectedItemId === itemId) {
       setSelectedItemId(null);
     }
@@ -1423,6 +1719,8 @@ export default function App() {
         onActionClick={(email) => {
           if (email.status === 'availability_reminder') {
             handleNavigate('my_listings');
+          } else if (email.status === 'price_alert' && email.equipmentIds?.[0]) {
+            handleSelectItemById(email.equipmentIds[0]);
           }
         }}
       />
@@ -1432,10 +1730,32 @@ export default function App() {
         {(activeView === 'catalog' ||
           activeView === 'favorites' ||
           activeView === 'my_listings') &&
-          selectedItem && (
+          selectedItem &&
+          (isSelectedItemHidden ? (
+            <div className="max-w-2xl mx-auto px-4 sm:px-6 py-16">
+              <div className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-8 text-center space-y-4">
+                <h1 className="text-xl font-bold text-[#111827] dark:text-[#F9FAFB]">
+                  Oglas je privremeno uklonjen od strane moderacije
+                </h1>
+                <p className="text-sm text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed">
+                  Ovaj oglas trenutno nije javno dostupan zbog pristigle prijave i provere
+                  usklađenosti sa pravilima platforme Rentirajme.rs.
+                </p>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedItemId(null)}
+                    className="px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Nazad na oglase
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
             <EquipmentDetail
               item={selectedItem}
-              allItems={equipment}
+              allItems={publicEquipment}
               owner={ownerMap.get(selectedItem.ownerId) ?? owners[0]}
               ownerListingsCount={listingsCountByOwner.get(selectedItem.ownerId) ?? 1}
               reviews={reviews}
@@ -1449,7 +1769,9 @@ export default function App() {
                     ? 'Nazad na Moje oglase'
                     : activeView === 'favorites'
                       ? 'Nazad na Moje favorite'
-                      : 'Nazad na oglase'
+                      : activeSection === null
+                        ? 'Nazad na naslovnu'
+                        : 'Nazad na oglase'
               }
               onToggleFavorite={handleToggleFavorite}
               onToggleCompare={handleToggleCompare}
@@ -1461,8 +1783,15 @@ export default function App() {
               onViewOwnerReviews={handleViewOwnerReviews}
               onSelectItemById={handleSelectItemById}
               onSaveReviewReply={handleSaveReviewReply}
+              activePriceAlert={
+                priceAlerts.find((a) => a.equipmentId === selectedItem.id) ?? null
+              }
+              onOpenPriceAlert={(chosen) => setPriceAlertModalItem(chosen)}
+              onShareFeedback={showToast}
+              isReportedByMe={reportedListingIdSet.has(selectedItem.id)}
+              onOpenReportListing={(chosen) => setReportModalItem(chosen)}
             />
-          )}
+          ))}
 
         {/* All Listings by a Specific Advertiser */}
         {activeView === 'catalog' && !selectedItem && selectedOwner && (
@@ -1562,130 +1891,267 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-                  <div className="lg:col-span-6 flex flex-col justify-between gap-6 py-1">
+                  <div
+                    className={`lg:col-span-6 flex flex-col gap-6 py-1 ${
+                      activeSection === 'usluge' ? 'justify-center' : 'justify-between'
+                    }`}
+                  >
                     <div className="space-y-4">
                       <p className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
-                        {activeSectionConfig.eyebrow}
+                        {heroConfig.eyebrow}
                       </p>
                       <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight text-[#111827] dark:text-[#F9FAFB] leading-[1.15]">
-                        {activeSectionConfig.heroTitle}
+                        {heroConfig.heroTitle}
                       </h1>
                       <p className="text-[15px] sm:text-base text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed max-w-[54ch]">
-                        {activeSectionConfig.heroSubtitle}
+                        {heroConfig.heroSubtitle}
                       </p>
                     </div>
 
-                    {/* Direct search bar & recent searches inside hero */}
-                    <div className="space-y-3">
-                      <form
-                        onSubmit={handleSearchSubmit}
-                        className="bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-2 flex flex-col sm:flex-row gap-2"
-                      >
-                        <div className="relative flex-1">
-                          <Search
-                            className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                            aria-hidden="true"
-                          />
-                          <input
-                            type="search"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder={activeSectionConfig.searchPlaceholder}
-                            aria-label="Pretraga oglasa"
-                            className="w-full pl-9 pr-3 py-2.5 text-sm bg-white dark:bg-[#0B0F17] border border-[#E5E7EB] dark:border-[#334155] rounded-lg text-[#111827] dark:text-[#F9FAFB] placeholder:text-[#6B7280] dark:placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
-                          />
-                        </div>
-
-                        <select
-                          value={selectedCity}
-                          onChange={(e) => setSelectedCity(e.target.value as City)}
-                          aria-label="Izaberite grad ili opštinu"
-                          className="px-3 py-2.5 text-sm bg-white dark:bg-[#0B0F17] border border-[#E5E7EB] dark:border-[#334155] rounded-lg text-[#111827] dark:text-[#F9FAFB] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] sm:w-52"
+                    {/* Direct search bar & recent searches inside hero (for Homepage, Iznajmljivanje & Kupovina-prodaja) */}
+                    {activeSection !== 'usluge' && (
+                      <div className="space-y-3">
+                        <form
+                          onSubmit={handleSearchSubmit}
+                          className="bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-2 flex flex-col sm:flex-row gap-2"
                         >
-                          <option value={ALL_CITIES_OPTION}>{ALL_CITIES_OPTION}</option>
-                          {SERBIA_MUNICIPALITY_GROUPS.map((group) => (
-                            <optgroup key={group.letter} label={group.letter}>
-                              {group.municipalities.map((municipality) => (
-                                <option key={municipality} value={municipality}>
-                                  {getMunicipalityOptionLabel(municipality)}
-                                </option>
-                              ))}
-                            </optgroup>
-                          ))}
-                        </select>
+                          <div className="relative flex-1 min-w-0">
+                            <Search
+                              className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                              aria-hidden="true"
+                            />
+                            <input
+                              type="search"
+                              value={searchQuery}
+                              onChange={(e) => setSearchQuery(e.target.value)}
+                              placeholder={heroConfig.searchPlaceholder}
+                              aria-label="Pretraga oglasa"
+                              className="w-full h-[42px] pl-9 pr-3 py-2.5 text-sm bg-white dark:bg-[#0B0F17] border border-[#E5E7EB] dark:border-[#334155] rounded-lg text-[#111827] dark:text-[#F9FAFB] placeholder:text-[#6B7280] dark:placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
+                            />
+                          </div>
 
-                        <button
-                          type="submit"
-                          className="inline-flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0"
-                        >
-                          Pretraži
-                        </button>
-                      </form>
+                          <select
+                            value={selectedCity}
+                            onChange={(e) => setSelectedCity(e.target.value as City)}
+                            aria-label="Izaberite grad ili opštinu"
+                            className="h-[42px] px-3 py-2.5 text-sm bg-white dark:bg-[#0B0F17] border border-[#E5E7EB] dark:border-[#334155] rounded-lg text-[#111827] dark:text-[#F9FAFB] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] sm:w-52"
+                          >
+                            <option value={ALL_CITIES_OPTION}>{ALL_CITIES_OPTION}</option>
+                            {SERBIA_MUNICIPALITY_GROUPS.map((group) => (
+                              <optgroup key={group.letter} label={group.letter}>
+                                {group.municipalities.map((municipality) => (
+                                  <option key={municipality} value={municipality}>
+                                    {getMunicipalityOptionLabel(municipality)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
 
-                      {recentSearches.length > 0 && (
-                        <div className="space-y-2" aria-label="Nedavne pretrage">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="inline-flex items-center gap-1.5 font-medium text-[#6B7280] dark:text-[#9CA3AF]">
-                              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                              Nedavne pretrage
-                            </span>
+                          <button
+                            type="submit"
+                            className="h-[42px] inline-flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                          >
+                            Pretraži
+                          </button>
+
+                          {hasSubmittedSearch && (
                             <button
                               type="button"
-                              onClick={handleClearRecentSearches}
-                              className="text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB] transition-colors"
+                              onClick={handleResetAllSearchFilters}
+                              className="h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-[#374151] dark:text-[#E5E7EB] bg-white dark:bg-[#111827] border border-[#D1D5DB] dark:border-[#334155] hover:border-[#9CA3AF] dark:hover:border-[#475569] hover:text-[#111827] dark:hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
                             >
-                              Obriši sve
+                              <X className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              Poništi
                             </button>
-                          </div>
+                          )}
+                        </form>
 
-                          <div className="flex items-center flex-wrap gap-1.5">
-                            {recentSearches.map((entry, idx) => {
-                              const label =
-                                entry.query && entry.city !== 'Svi gradovi'
-                                  ? `${entry.query} · ${entry.city}`
-                                  : entry.query || entry.city;
-                              return (
-                                <div
-                                  key={`${entry.query}-${entry.city}-${idx}`}
-                                  className="inline-flex items-center bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-md overflow-hidden"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => handleApplyRecentSearch(entry)}
-                                    className="px-2.5 py-1.5 text-xs font-medium text-[#374151] dark:text-[#D1D5DB] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:bg-[#EFF6FF]/60 dark:hover:bg-[#1D4ED8]/20 transition-colors whitespace-nowrap max-w-[200px] truncate"
+                        {recentSearches.length > 0 && (
+                          <div className="space-y-2" aria-label="Nedavne pretrage">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="inline-flex items-center gap-1.5 font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                                Nedavne pretrage
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleClearRecentSearches}
+                                className="text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB] transition-colors"
+                              >
+                                Obriši sve
+                              </button>
+                            </div>
+
+                            <div className="flex items-center flex-wrap gap-1.5">
+                              {recentSearches.map((entry, idx) => {
+                                const label =
+                                  entry.query && entry.city !== 'Svi gradovi'
+                                    ? `${entry.query} · ${entry.city}`
+                                    : entry.query || entry.city;
+                                return (
+                                  <div
+                                    key={`${entry.query}-${entry.city}-${idx}`}
+                                    className="inline-flex items-center bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-md overflow-hidden"
                                   >
-                                    {label}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveRecentSearch(idx)}
-                                    aria-label={`Ukloni pretragu ${label}`}
-                                    className="px-1.5 py-1.5 text-[#9CA3AF] dark:text-[#6B7280] hover:text-[#111827] dark:hover:text-[#F9FAFB] hover:bg-[#ECEFF3] dark:hover:bg-[#1E293B] transition-colors"
-                                  >
-                                    <X className="w-3 h-3" aria-hidden="true" />
-                                  </button>
-                                </div>
-                              );
-                            })}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApplyRecentSearch(entry)}
+                                      className="px-2.5 py-1.5 text-xs font-medium text-[#374151] dark:text-[#D1D5DB] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:bg-[#EFF6FF]/60 dark:hover:bg-[#1D4ED8]/20 transition-colors whitespace-nowrap max-w-[200px] truncate"
+                                    >
+                                      {label}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveRecentSearch(idx)}
+                                      aria-label={`Ukloni pretragu ${label}`}
+                                      className="px-1.5 py-1.5 text-[#9CA3AF] dark:text-[#6B7280] hover:text-[#111827] dark:hover:text-[#F9FAFB] hover:bg-[#ECEFF3] dark:hover:bg-[#1E293B] transition-colors"
+                                    >
+                                      <X className="w-3 h-3" aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Balanced 16:9 / full-height hero showcase */}
                   <div className="lg:col-span-6 rounded-xl overflow-hidden bg-[#ECEFF3] dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#263244] min-h-[260px] max-h-[380px]">
                     <SafeImage
-                      src={activeSectionConfig.heroImage}
-                      alt={activeSectionConfig.heroImageAlt}
+                      src={heroConfig.heroImage}
+                      alt={heroConfig.heroImageAlt}
                       className="w-full h-full object-cover"
                     />
                   </div>
                 </div>
 
+                {/* Full-width aligned search bar for Usluge (Pretražite usluge | Kategorije usluge | Svi gradovi | Pretraži | Poništi) */}
+                {activeSection === 'usluge' && (
+                  <div className="mt-6 space-y-3">
+                    <form
+                      onSubmit={handleSearchSubmit}
+                      className="bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-2 flex flex-col lg:flex-row lg:items-center gap-2"
+                    >
+                      <div className="relative flex-1 min-w-0">
+                        <Search
+                          className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                          aria-hidden="true"
+                        />
+                        <input
+                          type="search"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder={heroConfig.searchPlaceholder}
+                          aria-label="Pretražite usluge"
+                          className="w-full h-[42px] pl-9 pr-3 py-2.5 text-sm bg-white dark:bg-[#0B0F17] border border-[#E5E7EB] dark:border-[#334155] rounded-lg text-[#111827] dark:text-[#F9FAFB] placeholder:text-[#6B7280] dark:placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
+                        />
+                      </div>
+
+                      <ServiceCategoryDropdown
+                        variant="searchbar"
+                        selectedCategory={selectedCategory}
+                        countsByCategory={sectionCategoryCounts}
+                        totalCount={sectionEquipment.length}
+                        onSelectCategory={setSelectedCategory}
+                      />
+
+                      <select
+                        value={selectedCity}
+                        onChange={(e) => setSelectedCity(e.target.value as City)}
+                        aria-label="Izaberite grad ili opštinu"
+                        className="h-[42px] px-3 py-2.5 text-sm bg-white dark:bg-[#0B0F17] border border-[#E5E7EB] dark:border-[#334155] rounded-lg text-[#111827] dark:text-[#F9FAFB] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] w-full lg:w-52 shrink-0"
+                      >
+                        <option value={ALL_CITIES_OPTION}>{ALL_CITIES_OPTION}</option>
+                        {SERBIA_MUNICIPALITY_GROUPS.map((group) => (
+                          <optgroup key={group.letter} label={group.letter}>
+                            {group.municipalities.map((municipality) => (
+                              <option key={municipality} value={municipality}>
+                                {getMunicipalityOptionLabel(municipality)}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="submit"
+                          className="flex-1 lg:flex-none h-[42px] inline-flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                        >
+                          Pretraži
+                        </button>
+
+                        {hasSubmittedSearch && (
+                          <button
+                            type="button"
+                            onClick={handleResetAllSearchFilters}
+                            className="flex-1 lg:flex-none h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-[#374151] dark:text-[#E5E7EB] bg-white dark:bg-[#111827] border border-[#D1D5DB] dark:border-[#334155] hover:border-[#9CA3AF] dark:hover:border-[#475569] hover:text-[#111827] dark:hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <X className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            Poništi
+                          </button>
+                        )}
+                      </div>
+                    </form>
+
+                    {recentSearches.length > 0 && (
+                      <div className="space-y-2" aria-label="Nedavne pretrage">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                            Nedavne pretrage
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleClearRecentSearches}
+                            className="text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB] transition-colors"
+                          >
+                            Obriši sve
+                          </button>
+                        </div>
+
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          {recentSearches.map((entry, idx) => {
+                            const label =
+                              entry.query && entry.city !== 'Svi gradovi'
+                                ? `${entry.query} · ${entry.city}`
+                                : entry.query || entry.city;
+                            return (
+                              <div
+                                key={`${entry.query}-${entry.city}-${idx}`}
+                                className="inline-flex items-center bg-[#F7F8FA] dark:bg-[#161F2E] border border-[#E5E7EB] dark:border-[#263244] rounded-md overflow-hidden"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplyRecentSearch(entry)}
+                                  className="px-2.5 py-1.5 text-xs font-medium text-[#374151] dark:text-[#D1D5DB] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:bg-[#EFF6FF]/60 dark:hover:bg-[#1D4ED8]/20 transition-colors whitespace-nowrap max-w-[200px] truncate"
+                                >
+                                  {label}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveRecentSearch(idx)}
+                                  aria-label={`Ukloni pretragu ${label}`}
+                                  className="px-1.5 py-1.5 text-[#9CA3AF] dark:text-[#6B7280] hover:text-[#111827] dark:hover:text-[#F9FAFB] hover:bg-[#ECEFF3] dark:hover:bg-[#1E293B] transition-colors"
+                                >
+                                  <X className="w-3 h-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Full-width trust metrics strip below the 2-column split */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 mt-10 pt-8 border-t border-[#E5E7EB] dark:border-[#1F2937]">
-                  {activeSectionConfig.metrics.map((metric) => (
+                  {heroConfig.metrics.map((metric) => (
                     <div key={metric.title}>
                       <div className="text-lg font-bold font-mono tabular-nums text-[#111827] dark:text-[#F9FAFB]">
                         {metric.title}
@@ -1699,75 +2165,200 @@ export default function App() {
               </div>
             </section>
 
-            {/* Section 1B: Homepage Paid Featured Listings Showcase */}
-            <FeaturedListingsSection
-              items={featuredEquipment}
-              activeMarketplaceSection={activeSection}
-              ownerMap={ownerMap}
-              fallbackOwner={owners[0]}
-              displayUnit={selectedRentalUnit}
-              distanceById={isDistanceFilterActive ? itemDistanceById : undefined}
-              favoriteIdSet={favoriteIdSet}
-              compareIdSet={compareIdSet}
-              startingPriceRsd={startingFeaturedPriceRsd}
-              onToggleFavorite={handleToggleFavorite}
-              onToggleCompare={handleToggleCompare}
-              onSelectItem={(chosen) => handleOpenListing(chosen.id)}
-              onViewOwnerListings={handleViewOwnerListings}
-              onViewOwnerReviews={handleViewOwnerReviews}
-              onOpenPromoteModal={() => handleOpenPromoteModal(null)}
-            />
+            {/* Case A: Homepage (activeSection === null & no active search) — ONLY Featured Listings */}
+            {activeSection === null && !isHomeSearchActive && (
+              <FeaturedListingsSection
+                items={featuredEquipment}
+                activeMarketplaceSection={null}
+                ownerMap={ownerMap}
+                fallbackOwner={owners[0]}
+                displayUnit={selectedRentalUnit}
+                distanceById={isDistanceFilterActive ? itemDistanceById : undefined}
+                favoriteIdSet={favoriteIdSet}
+                compareIdSet={compareIdSet}
+                startingPriceRsd={startingFeaturedPriceRsd}
+                onToggleFavorite={handleToggleFavorite}
+                onToggleCompare={handleToggleCompare}
+                onSelectItem={(chosen) => handleOpenListing(chosen.id)}
+                onViewOwnerListings={handleViewOwnerListings}
+                onViewOwnerReviews={handleViewOwnerReviews}
+                onOpenPromoteModal={() => handleOpenPromoteModal(null)}
+              />
+            )}
 
-            {/* Section 2: Featured Catalog (with Left Categories/Groups Sidebar for Iznajmljivanje & Kupovina-prodaja) */}
-            <section
-              id="oglasi-lista"
-              className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8"
-            >
-              <div
-                className={
-                  hasLeftCategorySidebar
-                    ? 'flex flex-col lg:flex-row items-start gap-6'
-                    : 'space-y-6'
-                }
+            {/* Case B: Homepage Cross-Section Search Results (all 3 sections, Featured Listings hidden) */}
+            {activeSection === null && isHomeSearchActive && (
+              <section
+                id="oglasi-lista"
+                aria-labelledby="home-search-results-heading"
+                className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 space-y-6"
               >
-                {/* Left-side directory for Iznajmljivanje and Kupovina-prodaja */}
-                {activeSection === 'iznajmljivanje' && (
-                  <SaleGroupsSidebar
-                    key="sidebar-iznajmljivanje"
-                    groups={RENTAL_GROUPS}
-                    title="Kategorije"
-                    allLabel="Sve kategorije"
-                    searchPlaceholder="Pronađi kategoriju..."
-                    ariaLabel="Kategorije u sekciji Iznajmljivanje"
-                    selectedCategory={selectedCategory}
-                    countsByGroup={sectionCategoryCounts}
-                    totalCount={sectionEquipment.length}
-                    onSelectCategory={setSelectedCategory}
-                  />
-                )}
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB] dark:border-[#1F2937]">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-baseline flex-wrap gap-x-3 gap-y-1">
+                      <h2
+                        id="home-search-results-heading"
+                        className="text-xl sm:text-2xl font-bold tracking-tight text-[#111827] dark:text-[#F9FAFB]"
+                      >
+                        Rezultati pretrage (sve 3 sekcije)
+                      </h2>
+                      <span className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#9CA3AF] whitespace-nowrap">
+                        {homeSearchResults.length}{' '}
+                        {homeSearchResults.length === 1 ? 'oglas' : 'oglasa'}
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-[#4B5563] dark:text-[#9CA3AF]">
+                      {searchQuery.trim() && selectedCity !== 'Svi gradovi'
+                        ? `Upit „${searchQuery.trim()}” · lokacija: ${selectedCity}`
+                        : searchQuery.trim()
+                          ? `Upit „${searchQuery.trim()}” kroz Iznajmljivanje, Kupovinu-prodaju i Usluge`
+                          : `Lokacija: ${selectedCity} kroz Iznajmljivanje, Kupovinu-prodaju i Usluge`}
+                    </p>
+                  </div>
 
-                {activeSection === 'kupovina_prodaja' && (
-                  <SaleGroupsSidebar
-                    key="sidebar-kupovina-prodaja"
-                    groups={SALE_GROUPS}
-                    title="Grupe"
-                    allLabel="Sve grupe"
-                    searchPlaceholder="Pronađi grupu..."
-                    ariaLabel="Grupe u sekciji Kupovina-prodaja"
-                    selectedCategory={selectedCategory}
-                    countsByGroup={sectionCategoryCounts}
-                    totalCount={sectionEquipment.length}
-                    onSelectCategory={setSelectedCategory}
-                  />
+                  <div className="flex flex-wrap items-center gap-3 shrink-0">
+                    <select
+                      value={sortBy === 'distance_asc' ? 'newest' : sortBy}
+                      onChange={(e) => setSortBy(e.target.value as SortOption)}
+                      aria-label="Sortiranje rezultata pretrage"
+                      className="px-3 py-2 text-xs sm:text-sm bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-lg text-[#111827] dark:text-[#F9FAFB] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
+                    >
+                      <option value="newest">Najnoviji oglasi</option>
+                      <option value="views_desc">Najgledaniji oglasi</option>
+                      <option value="favorites_desc">Najviše u favoritima</option>
+                      <option value="price_asc">Cena: najniža prvo</option>
+                      <option value="price_desc">Cena: najviša prvo</option>
+                      <option value="rating_desc">Najbolje ocenjeni korisnici</option>
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setSelectedCity('Svi gradovi');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#1D4ED8] dark:text-[#60A5FA] bg-[#EFF6FF] dark:bg-[#1D4ED8]/15 hover:bg-[#DBEAFE] dark:hover:bg-[#1D4ED8]/25 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                      Obriši pretragu · Nazad na istaknute oglase
+                    </button>
+                  </div>
+                </div>
+
+                {homeSearchResults.length === 0 ? (
+                  <div className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-12 text-center space-y-3">
+                    <p className="text-base font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                      Nema pronađenih oglasa ni u jednoj od 3 sekcije
+                    </p>
+                    <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF]">
+                      Pokušajte sa kraćim pojmom, promenite grad/opštinu ili se vratite na naslovnu
+                      stranu sa istaknutim oglasima.
+                    </p>
+                    <div className="flex items-center justify-center flex-wrap gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setSelectedCity('Svi gradovi');
+                        }}
+                        className="px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        Obriši pretragu i prikaži istaknute oglase
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {homeSearchResults.map((item) => (
+                      <EquipmentCard
+                        key={item.id}
+                        item={item}
+                        owner={ownerMap.get(item.ownerId) ?? owners[0]}
+                        displayUnit={selectedRentalUnit}
+                        distanceKm={
+                          isDistanceFilterActive ? (itemDistanceById.get(item.id) ?? null) : null
+                        }
+                        isFavorite={favoriteIdSet.has(item.id)}
+                        isCompared={compareIdSet.has(item.id)}
+                        showSectionLabel={true}
+                        onToggleFavorite={handleToggleFavorite}
+                        onToggleCompare={handleToggleCompare}
+                        onViewOwnerListings={handleViewOwnerListings}
+                        onViewOwnerReviews={handleViewOwnerReviews}
+                        onSelect={(chosen) => {
+                          if (searchQuery.trim().length >= 2) {
+                            saveRecentSearch(searchQuery, selectedCity);
+                          }
+                          handleOpenListing(chosen.id);
+                        }}
+                      />
+                    ))}
+                  </div>
                 )}
+              </section>
+            )}
+
+            {/* Case C: Single Section Catalog (ONLY listings from the active section, NO Featured Listings) */}
+            {activeSection !== null && activeSectionConfig !== null && (
+              <section
+                id="oglasi-lista"
+                className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 space-y-5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={handleReturnToHome}
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
+                  >
+                    <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Naslovna (Istaknuti oglasi)
+                  </button>
+                </div>
 
                 <div
                   className={
-                    hasLeftCategorySidebar ? 'flex-1 min-w-0 w-full space-y-6' : 'space-y-6'
+                    hasLeftCategorySidebar
+                      ? 'flex flex-col lg:flex-row items-start gap-6'
+                      : 'space-y-6'
                   }
                 >
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    {hasLeftCategorySidebar ? (
+                  {/* Left-side directory for Iznajmljivanje and Kupovina-prodaja */}
+                  {activeSection === 'iznajmljivanje' && (
+                    <SaleGroupsSidebar
+                      key="sidebar-iznajmljivanje"
+                      groups={RENTAL_GROUPS}
+                      title="Kategorije"
+                      allLabel="Sve kategorije"
+                      searchPlaceholder="Pronađi kategoriju..."
+                      ariaLabel="Kategorije u sekciji Iznajmljivanje"
+                      selectedCategory={selectedCategory}
+                      countsByGroup={sectionCategoryCounts}
+                      totalCount={sectionEquipment.length}
+                      onSelectCategory={setSelectedCategory}
+                    />
+                  )}
+
+                  {activeSection === 'kupovina_prodaja' && (
+                    <SaleGroupsSidebar
+                      key="sidebar-kupovina-prodaja"
+                      groups={SALE_GROUPS}
+                      title="Grupe"
+                      allLabel="Sve grupe"
+                      searchPlaceholder="Pronađi grupu..."
+                      ariaLabel="Grupe u sekciji Kupovina-prodaja"
+                      selectedCategory={selectedCategory}
+                      countsByGroup={sectionCategoryCounts}
+                      totalCount={sectionEquipment.length}
+                      onSelectCategory={setSelectedCategory}
+                    />
+                  )}
+
+                  <div
+                    className={
+                      hasLeftCategorySidebar ? 'flex-1 min-w-0 w-full space-y-6' : 'space-y-6'
+                    }
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                       <div className="flex items-center flex-wrap gap-2 min-w-0">
                         <h2 className="text-lg font-bold text-[#111827] dark:text-[#F9FAFB] truncate">
                           {selectedCategory === 'Sve'
@@ -1781,210 +2372,185 @@ export default function App() {
                             className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline whitespace-nowrap"
                           >
                             <X className="w-3.5 h-3.5" aria-hidden="true" />
-                            {activeSection === 'iznajmljivanje'
-                              ? 'Prikaži sve kategorije'
-                              : 'Prikaži sve grupe'}
+                            {activeSection === 'kupovina_prodaja'
+                              ? 'Prikaži sve grupe'
+                              : activeSection === 'usluge'
+                                ? 'Prikaži sve usluge'
+                                : 'Prikaži sve kategorije'}
                           </button>
                         )}
+                      </div>
+
+                      {/* Rental period switcher (only for Iznajmljivanje), count & sort */}
+                      <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 shrink-0">
+                        {activeSection === 'iznajmljivanje' && (
+                          <div
+                            role="group"
+                            aria-label="Prikaz cene po periodu najma"
+                            className="inline-flex items-center p-1 bg-[#ECEFF3] dark:bg-[#1E293B] rounded-lg"
+                          >
+                            {RENTAL_UNITS.map((unit) => {
+                              const isActive = selectedRentalUnit === unit.id;
+                              return (
+                                <button
+                                  key={unit.id}
+                                  type="button"
+                                  onClick={() => handleSelectRentalUnit(unit.id)}
+                                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                                    isActive
+                                      ? 'bg-white dark:bg-[#111827] text-[#1D4ED8] dark:text-[#60A5FA] shadow-xs'
+                                      : 'text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
+                                  }`}
+                                >
+                                  {unit.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] font-mono tabular-nums whitespace-nowrap">
+                          {filteredEquipment.length}{' '}
+                          {filteredEquipment.length === 1 ? 'oglas' : 'oglasa'}
+                        </span>
+
+                        <select
+                          value={sortBy}
+                          onChange={(e) => setSortBy(e.target.value as SortOption)}
+                          aria-label="Sortiranje oglasa"
+                          className="px-3 py-2 text-xs sm:text-sm bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-lg text-[#111827] dark:text-[#F9FAFB] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
+                        >
+                          <option value="newest">Najnoviji oglasi</option>
+                          <option value="views_desc">Najgledaniji oglasi</option>
+                          <option value="favorites_desc">Najviše u favoritima</option>
+                          {isDistanceFilterActive && (
+                            <option value="distance_asc">Najbliže mojoj lokaciji</option>
+                          )}
+                          <option value="price_asc">Cena: najniža prvo</option>
+                          <option value="price_desc">Cena: najviša prvo</option>
+                          <option value="rating_desc">Najbolje ocenjeni korisnici</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <PriceRangeSlider
+                        min={priceBounds.min}
+                        max={priceBounds.max}
+                        step={priceBounds.step}
+                        value={activePriceRange}
+                        unit={selectedRentalUnit}
+                        rangeLabel={
+                          activeSection === 'iznajmljivanje'
+                            ? undefined
+                            : activeSectionConfig.priceFilterLabel
+                        }
+                        onChange={setPriceRange}
+                        onReset={() => setPriceRange(null)}
+                      />
+
+                      <DistanceRadiusFilter
+                        status={geoStatus}
+                        userCoords={userCoords}
+                        radiusKm={radiusKm}
+                        errorMessage={geoError}
+                        matchingCount={filteredEquipment.length}
+                        nearestListingKm={nearestSectionListingKm}
+                        onRequestLocation={() => void handleRequestUserLocation()}
+                        onChangeRadius={setRadiusKm}
+                        onDisable={handleDisableDistanceFilter}
+                      />
+                    </div>
+
+                    {filteredEquipment.length === 0 ? (
+                      <div className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-12 text-center space-y-3">
+                        <p className="text-base font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                          {isDistanceFilterActive
+                            ? `Nema dostupnih oglasa u radijusu od ${radiusKm} km od vaše lokacije`
+                            : selectedCategory !== 'Sve'
+                              ? `Trenutno nema oglasa u ${
+                                  activeSection === 'kupovina_prodaja' ? 'grupi' : 'kategoriji'
+                                } „${selectedCategory}”`
+                              : 'Nema oglasa koji odgovaraju izabranim filterima'}
+                        </p>
+                        <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF]">
+                          {isDistanceFilterActive
+                            ? 'Proširite radijus pretrage iznad ili isključite filter po udaljenosti da biste videli oglase širom Srbije.'
+                            : `Pokušajte sa drugom ${
+                                activeSection === 'kupovina_prodaja' ? 'grupom' : 'kategorijom'
+                              }, širim opsegom cene ili postavite prvi oglas.`}
+                        </p>
+                        <div className="flex items-center justify-center flex-wrap gap-3 pt-1">
+                          {isDistanceFilterActive && radiusKm < 250 && (
+                            <button
+                              type="button"
+                              onClick={() => setRadiusKm(250)}
+                              className="px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors"
+                            >
+                              Proširi radijus na 250 km
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery('');
+                              setSelectedCategory('Sve');
+                              setSelectedCity('Svi gradovi');
+                              setPriceRange(null);
+                              handleDisableDistanceFilter();
+                            }}
+                            className="px-4 py-2 text-sm font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
+                          >
+                            Poništi sve filtere
+                          </button>
+                          {!isDistanceFilterActive && (
+                            <button
+                              type="button"
+                              onClick={() => setCreateListingOpen(true)}
+                              className="px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors"
+                            >
+                              Postavi oglas
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ) : (
-                      /* Interactive category tabs for Usluge */
                       <div
-                        role="tablist"
-                        aria-label={`Kategorije — ${activeSectionConfig.label}`}
-                        className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0"
+                        className={
+                          hasLeftCategorySidebar
+                            ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5'
+                            : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6'
+                        }
                       >
-                        {activeSectionConfig.categories.map((category) => {
-                          const isActive = selectedCategory === category;
-                          return (
-                            <button
-                              key={category}
-                              type="button"
-                              role="tab"
-                              aria-selected={isActive}
-                              onClick={() => setSelectedCategory(category)}
-                              className={`px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                                isActive
-                                  ? 'bg-[#111827] dark:bg-[#2563EB] text-white'
-                                  : 'bg-white dark:bg-[#111827] text-[#4B5563] dark:text-[#D1D5DB] border border-[#E5E7EB] dark:border-[#263244] hover:border-[#CBD5E1] dark:hover:border-[#334155] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
-                              }`}
-                            >
-                              {category}
-                            </button>
-                          );
-                        })}
+                        {filteredEquipment.map((item) => (
+                          <EquipmentCard
+                            key={item.id}
+                            item={item}
+                            owner={ownerMap.get(item.ownerId) ?? owners[0]}
+                            displayUnit={selectedRentalUnit}
+                            distanceKm={
+                              isDistanceFilterActive ? (itemDistanceById.get(item.id) ?? null) : null
+                            }
+                            isFavorite={favoriteIdSet.has(item.id)}
+                            isCompared={compareIdSet.has(item.id)}
+                            onToggleFavorite={handleToggleFavorite}
+                            onToggleCompare={handleToggleCompare}
+                            onViewOwnerListings={handleViewOwnerListings}
+                            onViewOwnerReviews={handleViewOwnerReviews}
+                            onSelect={(chosen) => {
+                              if (searchQuery.trim().length >= 2) {
+                                saveRecentSearch(searchQuery, selectedCity);
+                              }
+                              handleOpenListing(chosen.id);
+                            }}
+                          />
+                        ))}
                       </div>
                     )}
-
-                    {/* Rental period switcher (only for Iznajmljivanje), count & sort */}
-                    <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 shrink-0">
-                      {activeSection === 'iznajmljivanje' && (
-                        <div
-                          role="group"
-                          aria-label="Prikaz cene po periodu najma"
-                          className="inline-flex items-center p-1 bg-[#ECEFF3] dark:bg-[#1E293B] rounded-lg"
-                        >
-                          {RENTAL_UNITS.map((unit) => {
-                            const isActive = selectedRentalUnit === unit.id;
-                            return (
-                              <button
-                                key={unit.id}
-                                type="button"
-                                onClick={() => handleSelectRentalUnit(unit.id)}
-                                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                                  isActive
-                                    ? 'bg-white dark:bg-[#111827] text-[#1D4ED8] dark:text-[#60A5FA] shadow-xs'
-                                    : 'text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
-                                }`}
-                              >
-                                {unit.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] font-mono tabular-nums whitespace-nowrap">
-                        {filteredEquipment.length}{' '}
-                        {filteredEquipment.length === 1 ? 'oglas' : 'oglasa'}
-                      </span>
-
-                      <select
-                        value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value as SortOption)}
-                        aria-label="Sortiranje oglasa"
-                        className="px-3 py-2 text-xs sm:text-sm bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-lg text-[#111827] dark:text-[#F9FAFB] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
-                      >
-                        <option value="newest">Najnoviji oglasi</option>
-                        <option value="views_desc">Najgledaniji oglasi</option>
-                        <option value="favorites_desc">Najviše u favoritima</option>
-                        {isDistanceFilterActive && (
-                          <option value="distance_asc">Najbliže mojoj lokaciji</option>
-                        )}
-                        <option value="price_asc">Cena: najniža prvo</option>
-                        <option value="price_desc">Cena: najviša prvo</option>
-                        <option value="rating_desc">Najbolje ocenjeni korisnici</option>
-                      </select>
-                    </div>
                   </div>
-
-                  <div className="space-y-3">
-                    <PriceRangeSlider
-                      min={priceBounds.min}
-                      max={priceBounds.max}
-                      step={priceBounds.step}
-                      value={activePriceRange}
-                      unit={selectedRentalUnit}
-                      rangeLabel={
-                        activeSection === 'iznajmljivanje'
-                          ? undefined
-                          : activeSectionConfig.priceFilterLabel
-                      }
-                      onChange={setPriceRange}
-                      onReset={() => setPriceRange(null)}
-                    />
-
-                    <DistanceRadiusFilter
-                      status={geoStatus}
-                      userCoords={userCoords}
-                      radiusKm={radiusKm}
-                      errorMessage={geoError}
-                      matchingCount={filteredEquipment.length}
-                      nearestListingKm={nearestSectionListingKm}
-                      onRequestLocation={() => void handleRequestUserLocation()}
-                      onChangeRadius={setRadiusKm}
-                      onDisable={handleDisableDistanceFilter}
-                    />
-                  </div>
-
-                  {filteredEquipment.length === 0 ? (
-                    <div className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-[#263244] rounded-xl p-12 text-center space-y-3">
-                      <p className="text-base font-semibold text-[#111827] dark:text-[#F9FAFB]">
-                        {isDistanceFilterActive
-                          ? `Nema dostupnih oglasa u radijusu od ${radiusKm} km od vaše lokacije`
-                          : hasLeftCategorySidebar && selectedCategory !== 'Sve'
-                            ? `Trenutno nema oglasa u ${
-                                activeSection === 'iznajmljivanje' ? 'kategoriji' : 'grupi'
-                              } „${selectedCategory}”`
-                            : 'Nema oglasa koji odgovaraju izabranim filterima'}
-                      </p>
-                      <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF]">
-                        {isDistanceFilterActive
-                          ? 'Proširite radijus pretrage iznad ili isključite filter po udaljenosti da biste videli oglase širom Srbije.'
-                          : `Pokušajte sa drugom ${
-                              activeSection === 'iznajmljivanje' ? 'kategorijom' : 'grupom'
-                            }, širim opsegom cene ili postavite prvi oglas.`}
-                      </p>
-                      <div className="flex items-center justify-center flex-wrap gap-3 pt-1">
-                        {isDistanceFilterActive && radiusKm < 250 && (
-                          <button
-                            type="button"
-                            onClick={() => setRadiusKm(250)}
-                            className="px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors"
-                          >
-                            Proširi radijus na 250 km
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSearchQuery('');
-                            setSelectedCategory('Sve');
-                            setSelectedCity('Svi gradovi');
-                            setPriceRange(null);
-                            handleDisableDistanceFilter();
-                          }}
-                          className="px-4 py-2 text-sm font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
-                        >
-                          Poništi sve filtere
-                        </button>
-                        {!isDistanceFilterActive && hasLeftCategorySidebar && (
-                          <button
-                            type="button"
-                            onClick={() => setCreateListingOpen(true)}
-                            className="px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] rounded-lg transition-colors"
-                          >
-                            Postavi oglas
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className={
-                        hasLeftCategorySidebar
-                          ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5'
-                          : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6'
-                      }
-                    >
-                      {filteredEquipment.map((item) => (
-                        <EquipmentCard
-                          key={item.id}
-                          item={item}
-                          owner={ownerMap.get(item.ownerId) ?? owners[0]}
-                          displayUnit={selectedRentalUnit}
-                          distanceKm={
-                            isDistanceFilterActive ? (itemDistanceById.get(item.id) ?? null) : null
-                          }
-                          isFavorite={favoriteIdSet.has(item.id)}
-                          isCompared={compareIdSet.has(item.id)}
-                          onToggleFavorite={handleToggleFavorite}
-                          onToggleCompare={handleToggleCompare}
-                          onViewOwnerListings={handleViewOwnerListings}
-                          onViewOwnerReviews={handleViewOwnerReviews}
-                          onSelect={(chosen) => {
-                            if (searchQuery.trim().length >= 2) {
-                              saveRecentSearch(searchQuery, selectedCity);
-                            }
-                            handleOpenListing(chosen.id);
-                          }}
-                        />
-                      ))}
-                    </div>
-                  )}
                 </div>
-              </div>
-            </section>
+              </section>
+            )}
 
             {/* Section 3: Direct Contact Model & Paid Advertising Options Strip */}
             <section className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8">
@@ -2082,7 +2648,10 @@ export default function App() {
             subscription={advertiserSubscription}
             onSelectTier={handleSelectListingTier}
             onAddExtraListingCredit={handleAddExtraListingCredit}
-            onOpenAdminModeration={() => setAdminPricingModalOpen(true)}
+            onOpenAdminModeration={() => {
+              setAdminModalInitialTab('pricing');
+              setAdminPricingModalOpen(true);
+            }}
             onCreateNew={() => {
               setEditingItem(null);
               setCreateListingOpen(true);
@@ -2109,10 +2678,12 @@ export default function App() {
         {activeView === 'favorites' && !selectedItem && (
           <FavoritesView
             items={favoriteItems}
+            allItems={equipment}
             ownerMap={ownerMap}
             fallbackOwner={owners[0]}
             displayUnit={selectedRentalUnit}
             compareIdSet={compareIdSet}
+            priceAlerts={priceAlerts}
             onChangeDisplayUnit={setSelectedRentalUnit}
             onToggleFavorite={handleToggleFavorite}
             onToggleCompare={handleToggleCompare}
@@ -2120,6 +2691,9 @@ export default function App() {
             onSelectItem={(chosen) => handleOpenListing(chosen.id)}
             onViewOwnerListings={handleViewOwnerListings}
             onViewOwnerReviews={handleViewOwnerReviews}
+            onEditPriceAlert={(chosen) => setPriceAlertModalItem(chosen)}
+            onRemovePriceAlert={handleRemovePriceAlert}
+            onTestPriceAlert={handleTestPriceAlert}
             onBrowseCatalog={() => handleNavigate('catalog')}
           />
         )}
@@ -2131,7 +2705,10 @@ export default function App() {
             onBrowseCatalog={() => handleNavigate('catalog')}
             onGoToMyListings={() => handleNavigate('my_listings')}
             onOpenPromoteModal={() => handleOpenPromoteModal(null)}
-            onOpenAdminModeration={() => setAdminPricingModalOpen(true)}
+            onOpenAdminModeration={() => {
+              setAdminModalInitialTab('pricing');
+              setAdminPricingModalOpen(true);
+            }}
           />
         )}
 
@@ -2215,10 +2792,13 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setAdminPricingModalOpen(true)}
+              onClick={() => {
+                setAdminModalInitialTab('reports');
+                setAdminPricingModalOpen(true);
+              }}
               className="hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors font-medium"
             >
-              Admin: Moderacija cena
+              Admin: Moderacija
             </button>
           </div>
         </div>
@@ -2240,7 +2820,7 @@ export default function App() {
       {comparisonOpen && comparedItems.length >= 1 && (
         <ComparisonModal
           items={comparedItems}
-          allItems={equipment}
+          allItems={publicEquipment}
           maxItems={MAX_COMPARE_ITEMS}
           ownerMap={ownerMap}
           fallbackOwner={owners[0]}
@@ -2274,7 +2854,7 @@ export default function App() {
       {(createListingOpen || editingItem) && (
         <CreateListingModal
           key={editingItem?.id ?? 'create-new'}
-          initialSection={activeSection}
+          initialSection={activeSection ?? 'iznajmljivanje'}
           initialCategory={selectedCategory !== 'Sve' ? selectedCategory : undefined}
           editingItem={editingItem}
           currentListingsCount={myListings.length}
@@ -2317,14 +2897,59 @@ export default function App() {
         />
       )}
 
+      {priceAlertModalItem && (
+        <PriceAlertModal
+          item={priceAlertModalItem}
+          existingAlert={
+            priceAlerts.find((a) => a.equipmentId === priceAlertModalItem.id) ?? null
+          }
+          defaultEmail={
+            reminderSettings.recipientEmail ||
+            currentUserOwner.email ||
+            DEFAULT_EMAIL_RECIPIENT
+          }
+          onSaveAlert={handleSavePriceAlert}
+          onRemoveAlert={handleRemovePriceAlert}
+          onClose={() => setPriceAlertModalItem(null)}
+        />
+      )}
+
+      {reportModalItem && (
+        <ReportListingModal
+          item={reportModalItem}
+          owner={ownerMap.get(reportModalItem.ownerId) ?? owners[0]}
+          onReportSubmitted={(receipt: SubmitListingReportResponse) => {
+            setReportedListingIds((prev) =>
+              prev.includes(receipt.equipmentId) ? prev : [...prev, receipt.equipmentId]
+            );
+            showToast(`Prijava ${receipt.id} je poslata moderatorskom timu.`);
+          }}
+          onClose={() => setReportModalItem(null)}
+        />
+      )}
+
       {adminPricingModalOpen && (
         <AdminPricingModal
           pricingConfig={pricingConfig}
           adminToken={adminToken}
+          initialTab={adminModalInitialTab}
           onChangeAdminToken={setAdminToken}
           onPricingUpdated={(updated) => {
             setPricingConfig(updated);
             showToast('Administrator je ažurirao cene paketa i istaknutih oglasa.');
+          }}
+          onHiddenListingsChanged={(nextHiddenIds, feedbackMessage) => {
+            setHiddenListingIds(nextHiddenIds);
+            const nextHiddenSet = new Set(nextHiddenIds);
+            setCompareIds((prev) => prev.filter((id) => !nextHiddenSet.has(id)));
+            if (feedbackMessage) {
+              showToast(feedbackMessage);
+            }
+          }}
+          onInspectListing={(equipmentId) => {
+            setActiveView('catalog');
+            setSelectedOwnerId(null);
+            handleOpenListing(equipmentId);
           }}
           onClose={() => setAdminPricingModalOpen(false)}
         />

@@ -1,5 +1,6 @@
 import { SaleGroup } from '../data/saleGroups';
 import { RentalGroup } from '../data/rentalGroups';
+import { ServiceCategory } from '../data/serviceGroups';
 
 export type MarketplaceSection = 'iznajmljivanje' | 'kupovina_prodaja' | 'usluge';
 
@@ -7,10 +8,7 @@ export type EquipmentCategory =
   | 'Sve'
   | RentalGroup
   | SaleGroup
-  | 'Majstorske usluge'
-  | 'Foto i video produkcija'
-  | 'Transport i selidbe'
-  | 'Servis i održavanje';
+  | ServiceCategory;
 
 export type City = 'Svi gradovi' | (string & {});
 
