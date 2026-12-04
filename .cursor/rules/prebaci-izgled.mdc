@@ -1,0 +1,14 @@
+---
+description: Prenos izgleda iz AI Studio ZIP-a u sajt rent-me-web
+alwaysApply: true
+---
+
+# Prenos izgleda
+
+`rent-me-design` je sirovi izvoz iz Google AI Studija. `rent-me-web` je sajt. ZIP se nikad ne raspakuje preko `rent-me-web`. Oba foldera su u `Documents/GitHub`, pored `rent-me-backend`.
+
+Kad se pojavi novi ZIP u `rent-me-design` ili u `rent-me-design/ulaz`, pokreni `rent-me-web/scripts/prebaci-izgled.sh`. Ne prepisuj ekrane ručno.
+
+Skripta ne dira `rent-me-web/src/api.ts`. Tu ostaje veza ka `/api/v1`. Ne kopiraj `server.ts`, `metadata.json`, `.env` ni `bun.lock` u sajt.
+
+Obrađeni ZIP ide u `rent-me-design/ulaz/obradjeno/1`, pa `2`, pa `3`. Skripta ne radi `git add` i ne pravi commit. Izmene ostaju unstaged za GitHub Desktop.

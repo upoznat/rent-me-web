@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Raspakuje najnoviji AI Studio ZIP u rentirajme-izgled i prebacuje sajt u rentirajme-web.
+# Raspakuje najnoviji AI Studio ZIP u rent-me-design i prebacuje sajt u rent-me-web.
 # src/api.ts se ne prepisuje. ZIP ide u ulaz/obradjeno/<verzija>/.
-# Ne radi git add i ne pravi commit. Izmene ostaju unstaged za Git GUI.
+# Ne radi git add i ne pravi commit. Izmene ostaju unstaged za GitHub Desktop.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-IZGLED="$ROOT/rentirajme-izgled"
-WEB="$ROOT/rentirajme-web"
+IZGLED="$ROOT/rent-me-design"
+WEB="$ROOT/rent-me-web"
 ULAZ="$IZGLED/ulaz"
 OBRADJENO="$ULAZ/obradjeno"
 
 if [[ ! -d "$IZGLED" || ! -d "$WEB" ]]; then
-  echo "Očekujem foldere rentirajme-izgled i rentirajme-web u $ROOT" >&2
+  echo "Očekujem foldere rent-me-design i rent-me-web u $ROOT" >&2
   exit 1
 fi
 
@@ -94,7 +94,7 @@ drop = {"@google/genai", "dotenv", "express", "@types/express", "tsx", "esbuild"
 for section in ("dependencies", "devDependencies"):
     deps = pkg.get(section) or {}
     pkg[section] = {name: version for name, version in deps.items() if name not in drop}
-pkg["name"] = "rentirajme-web"
+pkg["name"] = "rent-me-web"
 pkg["scripts"] = {
     "dev": "vite",
     "build": "vite build",
@@ -130,5 +130,5 @@ if [[ -n "$ZIP" ]]; then
 fi
 ensure_design_gitignore
 copy_site
-echo "Gotovo. Izmene su unstaged u oba foldera. Staged i commit radiš u Git GUI."
-echo "U rentirajme-web pokreni: npm install && npm run dev"
+echo "Gotovo. Izmene su unstaged u oba foldera. Staged i commit radiš u GitHub Desktop."
+echo "U rent-me-web pokreni: npm install && npm run dev"
